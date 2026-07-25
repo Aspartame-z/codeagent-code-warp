@@ -514,14 +514,63 @@ echo ""
 echo "=== transcript.sh ==="
 
 TRANSCRIPT_FILE=$(mktemp)
+CONTENT_TYPE_TRANSCRIPT_FILE=$(mktemp)
+ASSISTANT_BLOCK_TRANSCRIPT_FILE=$(mktemp)
+MALFORMED_TRANSCRIPT_FILE=$(mktemp)
 TTY_FILE=$(mktemp)
+HOOK_STDOUT_FILE=$(mktemp)
+HOOK_STDERR_FILE=$(mktemp)
 
 cleanup_codeagent_stop_test_files() {
-    rm -f "$TRANSCRIPT_FILE" "$TTY_FILE"
+    rm -f "$TRANSCRIPT_FILE" "$CONTENT_TYPE_TRANSCRIPT_FILE" \
+        "$ASSISTANT_BLOCK_TRANSCRIPT_FILE" "$MALFORMED_TRANSCRIPT_FILE" \
+        "$TTY_FILE" "$HOOK_STDOUT_FILE" "$HOOK_STDERR_FILE"
     unset WARP_CLI_AGENT_PROTOCOL_VERSION WARP_CLIENT_VERSION \
-        WARP_TERMINAL_DEVICE
+        WARP_TERMINAL_DEVICE TERM_PROGRAM
 }
 trap cleanup_codeagent_stop_test_files EXIT
+
+run_hook() {
+    local hook_name="$1"
+    local input="$2"
+    : > "$TTY_FILE"
+    : > "$HOOK_STDOUT_FILE"
+    : > "$HOOK_STDERR_FILE"
+    printf '%s' "$input" | bash "$HOOK_DIR/$hook_name" \
+        > "$HOOK_STDOUT_FILE" 2> "$HOOK_STDERR_FILE"
+    HOOK_STATUS=$?
+    HOOK_STDOUT=$(< "$HOOK_STDOUT_FILE")
+    HOOK_STDERR=$(< "$HOOK_STDERR_FILE")
+    HOOK_OSC=$(< "$TTY_FILE")
+}
+
+assert_hook_call_silent() {
+    local test_name="$1"
+    assert_eq "$test_name exits 0" "0" "$HOOK_STATUS"
+    assert_eq "$test_name keeps stdout empty" "" "$HOOK_STDOUT"
+    assert_eq "$test_name keeps stderr empty" "" "$HOOK_STDERR"
+}
+
+extract_structured_osc_payload() {
+    local osc="$1"
+    local prefix=$'\033]777;notify;warp://cli-agent;'
+    local suffix=$'\007'
+    local body
+    case "$osc" in
+        "$prefix"*"$suffix") ;;
+        *) return 1 ;;
+    esac
+    osc="${osc#"$prefix"}"
+    body="${osc%"$suffix"}"
+    printf '%s\n' "$body" | jq -e . >/dev/null 2>&1 || return 1
+    printf '%s\n' "$body"
+}
+
+INVALID_STRUCTURED_OSC=$'\033]777;notify;warp://cli-agent;not-json\007'
+extract_structured_osc_payload "$INVALID_STRUCTURED_OSC" >/dev/null
+INVALID_STRUCTURED_OSC_STATUS=$?
+assert_eq "structured OSC helper rejects invalid JSON body" \
+    "1" "$INVALID_STRUCTURED_OSC_STATUS"
 
 source "$SCRIPT_DIR/transcript.sh"
 printf '%s\n' \
@@ -540,6 +589,50 @@ assert_eq "missing transcript returns empty prompt" "" \
 assert_eq "truncates text to requested length" "1234567..." \
     "$(truncate_text '123456789012' 10)"
 
+printf '%s\n' \
+    '{"type":"user","message":{"content":null}}' \
+    '{"type":"user","message":{}}' \
+    '{"type":"user","message":{"content":42}}' \
+    '{"type":"assistant","message":{"content":null}}' \
+    '{"type":"assistant","message":{}}' \
+    '{"type":"assistant","message":{"content":{"type":"text","text":"ignored"}}}' \
+    '{"type":"user","message":{"content":[{"type":"text","text":null},{"type":"text","text":17},{"type":"tool_result","content":"ignored"},{"type":"text","text":"valid"},{"type":"text","text":"user"}]}}' \
+    '{"type":"assistant","message":{"content":"assistant string"}}' \
+    '{"type":"user","message":{"content":false}}' \
+    '{"type":"assistant","message":{"content":99}}' \
+    > "$CONTENT_TYPE_TRANSCRIPT_FILE"
+
+assert_eq "skips invalid user content and joins only string text blocks" \
+    "valid user" "$(extract_last_user_prompt "$CONTENT_TYPE_TRANSCRIPT_FILE")"
+assert_eq "extracts assistant string content after invalid messages" \
+    "assistant string" \
+    "$(extract_last_assistant_response "$CONTENT_TYPE_TRANSCRIPT_FILE")"
+
+printf '%s\n' \
+    '{"type":"assistant","message":{"content":[{"type":"text","text":null},{"type":"text","text":5},{"type":"tool_use","text":"ignored"},{"type":"text","text":"valid"},{"type":"text","text":"assistant"}]}}' \
+    '{"type":"assistant","message":{"content":[{"type":"tool_result","content":"ignored"}]}}' \
+    > "$ASSISTANT_BLOCK_TRANSCRIPT_FILE"
+
+assert_eq "assistant ignores invalid blocks and trailing tool-only messages" \
+    "valid assistant" \
+    "$(extract_last_assistant_response "$ASSISTANT_BLOCK_TRANSCRIPT_FILE")"
+
+printf '%s\n' 'not-json' > "$MALFORMED_TRANSCRIPT_FILE"
+MALFORMED_USER=$(extract_last_user_prompt "$MALFORMED_TRANSCRIPT_FILE")
+MALFORMED_USER_STATUS=$?
+MALFORMED_ASSISTANT=$(extract_last_assistant_response "$MALFORMED_TRANSCRIPT_FILE")
+MALFORMED_ASSISTANT_STATUS=$?
+assert_eq "malformed transcript returns empty prompt" "" "$MALFORMED_USER"
+assert_eq "malformed prompt extraction exits 0" "0" "$MALFORMED_USER_STATUS"
+assert_eq "malformed transcript returns empty response" "" "$MALFORMED_ASSISTANT"
+assert_eq "malformed response extraction exits 0" "0" "$MALFORMED_ASSISTANT_STATUS"
+
+assert_eq "truncate max 0 is empty" "" "$(truncate_text 'abcdef' 0)"
+assert_eq "truncate max 1 stays within bound" "." "$(truncate_text 'abcdef' 1)"
+assert_eq "truncate max 2 stays within bound" ".." "$(truncate_text 'abcdef' 2)"
+assert_eq "truncate max 3 stays within bound" "..." "$(truncate_text 'abcdef' 3)"
+assert_eq "truncate max 4 stays within bound" "a..." "$(truncate_text 'abcdef' 4)"
+
 echo ""
 echo "--- CodeAgent Stop routing ---"
 
@@ -547,36 +640,109 @@ export WARP_CLI_AGENT_PROTOCOL_VERSION=1
 export WARP_CLIENT_VERSION="v0.2026.04.01.08.00.stable_00"
 export WARP_TERMINAL_DEVICE="$TTY_FILE"
 
-printf '%s' "$(jq -nc \
+STOP_INPUT=$(jq -nc \
     --arg transcript_path "$TRANSCRIPT_FILE" \
-    '{session_id:"s1",cwd:"/tmp/proj",transcript_path:$transcript_path,stop_hook_active:false,last_assistant_message:"CodeAgent final response"}')" \
-    | bash "$HOOK_DIR/on-stop.sh"
-STOP_OSC=$(cat "$TTY_FILE")
-case "$STOP_OSC" in *'"query":"latest prompt"'*) STOP_QUERY_OK=true ;; *) STOP_QUERY_OK=false ;; esac
-case "$STOP_OSC" in *'"response":"CodeAgent final response"'*) STOP_RESPONSE_OK=true ;; *) STOP_RESPONSE_OK=false ;; esac
-assert_eq "Stop sends latest user prompt" "true" "$STOP_QUERY_OK"
-assert_eq "Stop prefers last_assistant_message" "true" "$STOP_RESPONSE_OK"
+    '{session_id:"s1",cwd:"/tmp/proj",transcript_path:$transcript_path,stop_hook_active:false,last_assistant_message:"CodeAgent final response"}')
+run_hook "on-stop.sh" "$STOP_INPUT"
+assert_hook_call_silent "Stop"
+STOP_BODY=$(extract_structured_osc_payload "$HOOK_OSC")
+STOP_FRAME_STATUS=$?
+assert_eq "Stop has valid structured OSC framing" "0" "$STOP_FRAME_STATUS"
+assert_json_field "Stop sends latest user prompt" "$STOP_BODY" \
+    ".query" "latest prompt"
+assert_json_field "Stop prefers last_assistant_message" "$STOP_BODY" \
+    ".response" "CodeAgent final response"
 
-: > "$TTY_FILE"
-printf '%s' '{"session_id":"s1","cwd":"/tmp/proj","stop_hook_active":true}' \
-    | bash "$HOOK_DIR/on-stop.sh"
-assert_eq "active Stop hook emits nothing" "" "$(cat "$TTY_FILE")"
+run_hook "on-stop.sh" \
+    '{"session_id":"s1","cwd":"/tmp/proj","stop_hook_active":true}'
+assert_hook_call_silent "active Stop hook"
+assert_eq "active Stop hook emits nothing" "" "$HOOK_OSC"
 
-: > "$TTY_FILE"
-printf '%s' '{"session_id":"s1","cwd":"/tmp/proj","error":"rate_limit","last_assistant_message":"Try again later"}' \
-    | bash "$HOOK_DIR/on-stop-failure.sh"
-FAILURE_OSC=$(cat "$TTY_FILE")
-case "$FAILURE_OSC" in *'"error_type":"rate_limit"'*) FAILURE_TYPE_OK=true ;; *) FAILURE_TYPE_OK=false ;; esac
-case "$FAILURE_OSC" in *'"response":"Try again later"'*) FAILURE_RESPONSE_OK=true ;; *) FAILURE_RESPONSE_OK=false ;; esac
-assert_eq "StopFailure sends CodeAgent error type" "true" "$FAILURE_TYPE_OK"
-assert_eq "StopFailure sends CodeAgent error message" "true" "$FAILURE_RESPONSE_OK"
+run_hook "on-stop-failure.sh" \
+    '{"session_id":"s1","cwd":"/tmp/proj","error":"rate_limit","last_assistant_message":"Try again later"}'
+assert_hook_call_silent "StopFailure"
+FAILURE_BODY=$(extract_structured_osc_payload "$HOOK_OSC")
+FAILURE_FRAME_STATUS=$?
+assert_eq "StopFailure has valid structured OSC framing" \
+    "0" "$FAILURE_FRAME_STATUS"
+assert_json_field "StopFailure sends CodeAgent error type" "$FAILURE_BODY" \
+    ".error_type" "rate_limit"
+assert_json_field "StopFailure sends CodeAgent error message" "$FAILURE_BODY" \
+    ".response" "Try again later"
 
-: > "$TTY_FILE"
-printf '%s' 'not-json' | bash "$HOOK_DIR/on-permission-request.sh"
-PERMISSION_OSC=$(cat "$TTY_FILE")
-case "$PERMISSION_OSC" in *'"tool_input":{}'*) PERMISSION_INPUT_OK=true ;; *) PERMISSION_INPUT_OK=false ;; esac
-assert_eq "invalid permission input falls back to an empty object" \
-    "true" "$PERMISSION_INPUT_OK"
+run_hook "on-permission-request.sh" 'not-json'
+assert_hook_call_silent "invalid permission input"
+PERMISSION_BODY=$(extract_structured_osc_payload "$HOOK_OSC")
+PERMISSION_FRAME_STATUS=$?
+assert_eq "invalid permission input has valid structured OSC framing" \
+    "0" "$PERMISSION_FRAME_STATUS"
+assert_json_field "invalid permission input falls back to an empty object" \
+    "$PERMISSION_BODY" '.tool_input == {}' "true"
+
+for FALLBACK_CASE in missing empty null; do
+    case "$FALLBACK_CASE" in
+        missing)
+            FALLBACK_INPUT=$(jq -nc --arg transcript_path "$TRANSCRIPT_FILE" \
+                '{session_id:"s1",cwd:"/tmp/proj",transcript_path:$transcript_path,stop_hook_active:false}')
+            ;;
+        empty)
+            FALLBACK_INPUT=$(jq -nc --arg transcript_path "$TRANSCRIPT_FILE" \
+                '{session_id:"s1",cwd:"/tmp/proj",transcript_path:$transcript_path,stop_hook_active:false,last_assistant_message:""}')
+            ;;
+        null)
+            FALLBACK_INPUT=$(jq -nc --arg transcript_path "$TRANSCRIPT_FILE" \
+                '{session_id:"s1",cwd:"/tmp/proj",transcript_path:$transcript_path,stop_hook_active:false,last_assistant_message:null}')
+            ;;
+    esac
+    run_hook "on-stop.sh" "$FALLBACK_INPUT"
+    assert_hook_call_silent "Stop with $FALLBACK_CASE last_assistant_message"
+    FALLBACK_BODY=$(extract_structured_osc_payload "$HOOK_OSC")
+    FALLBACK_FRAME_STATUS=$?
+    assert_eq "Stop with $FALLBACK_CASE response has valid structured OSC framing" \
+        "0" "$FALLBACK_FRAME_STATUS"
+    assert_json_field "Stop with $FALLBACK_CASE response sends latest prompt" \
+        "$FALLBACK_BODY" ".query" "latest prompt"
+    assert_json_field "Stop with $FALLBACK_CASE response uses transcript fallback" \
+        "$FALLBACK_BODY" ".response" "transcript response"
+done
+
+MALFORMED_STOP_INPUT=$(jq -nc \
+    --arg transcript_path "$MALFORMED_TRANSCRIPT_FILE" \
+    '{session_id:"s1",cwd:"/tmp/proj",transcript_path:$transcript_path,stop_hook_active:false}')
+run_hook "on-stop.sh" "$MALFORMED_STOP_INPUT"
+assert_hook_call_silent "Stop with malformed transcript"
+MALFORMED_STOP_BODY=$(extract_structured_osc_payload "$HOOK_OSC")
+MALFORMED_STOP_FRAME_STATUS=$?
+assert_eq "Stop with malformed transcript has valid structured OSC framing" \
+    "0" "$MALFORMED_STOP_FRAME_STATUS"
+assert_json_field "Stop with malformed transcript has empty query" \
+    "$MALFORMED_STOP_BODY" ".query" ""
+assert_json_field "Stop with malformed transcript has empty response" \
+    "$MALFORMED_STOP_BODY" ".response" ""
+
+DEFAULT_FAILURE_INPUT=$(jq -nc --arg transcript_path "$TRANSCRIPT_FILE" \
+    '{session_id:"s1",cwd:"/tmp/proj",transcript_path:$transcript_path}')
+run_hook "on-stop-failure.sh" "$DEFAULT_FAILURE_INPUT"
+assert_hook_call_silent "StopFailure without error fields"
+DEFAULT_FAILURE_BODY=$(extract_structured_osc_payload "$HOOK_OSC")
+DEFAULT_FAILURE_FRAME_STATUS=$?
+assert_eq "StopFailure defaults have valid structured OSC framing" \
+    "0" "$DEFAULT_FAILURE_FRAME_STATUS"
+assert_json_field "StopFailure defaults error type" "$DEFAULT_FAILURE_BODY" \
+    ".error_type" "unknown"
+assert_json_field "StopFailure defaults response" "$DEFAULT_FAILURE_BODY" \
+    ".response" "Task failed"
+
+unset WARP_CLI_AGENT_PROTOCOL_VERSION WARP_CLIENT_VERSION
+export TERM_PROGRAM=WarpTerminal
+LEGACY_STOP_INPUT=$(jq -nc --arg transcript_path "$TRANSCRIPT_FILE" \
+    '{session_id:"s1",cwd:"/tmp/proj",transcript_path:$transcript_path,stop_hook_active:false}')
+run_hook "on-stop.sh" "$LEGACY_STOP_INPUT"
+assert_hook_call_silent "legacy Stop"
+printf -v EXPECTED_LEGACY_STOP_OSC '\033]777;notify;%s;%s\007' \
+    "Claude Code" '"latest prompt" → transcript response'
+assert_eq "legacy Stop writes exact legacy OSC" \
+    "$EXPECTED_LEGACY_STOP_OSC" "$HOOK_OSC"
 
 cleanup_codeagent_stop_test_files
 trap - EXIT
