@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CODEAGENT3_PLUGIN_ROOT}/scripts/on-session-start.sh"
+            "command": "\"${CODEAGENT3_PLUGIN_ROOT}/scripts/on-session-start.sh\""
           }
         ]
       }
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CODEAGENT3_PLUGIN_ROOT}/scripts/on-stop.sh"
+            "command": "\"${CODEAGENT3_PLUGIN_ROOT}/scripts/on-stop.sh\""
           }
         ]
       }
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CODEAGENT3_PLUGIN_ROOT}/scripts/on-notification.sh"
+            "command": "\"${CODEAGENT3_PLUGIN_ROOT}/scripts/on-notification.sh\""
           }
         ]
       }
@@ -38,7 +38,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CODEAGENT3_PLUGIN_ROOT}/scripts/on-permission-request.sh"
+            "command": "\"${CODEAGENT3_PLUGIN_ROOT}/scripts/on-permission-request.sh\""
           }
         ]
       }
@@ -48,7 +48,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CODEAGENT3_PLUGIN_ROOT}/scripts/on-prompt-submit.sh"
+            "command": "\"${CODEAGENT3_PLUGIN_ROOT}/scripts/on-prompt-submit.sh\""
           }
         ]
       }
@@ -58,7 +58,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CODEAGENT3_PLUGIN_ROOT}/scripts/on-post-tool-use.sh"
+            "command": "\"${CODEAGENT3_PLUGIN_ROOT}/scripts/on-post-tool-use.sh\""
           }
         ]
       }
@@ -68,7 +68,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CODEAGENT3_PLUGIN_ROOT}/scripts/on-stop-failure.sh"
+            "command": "\"${CODEAGENT3_PLUGIN_ROOT}/scripts/on-stop-failure.sh\""
           }
         ]
       }

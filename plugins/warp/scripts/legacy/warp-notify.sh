@@ -4,8 +4,9 @@
 
 TITLE="${1:-Notification}"
 BODY="${2:-}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/../emit-terminal-sequence.sh"
 
 # OSC 777 format: \033]777;notify;<title>;<body>\007
-# Write directly to the terminal device as a silent best-effort notification
-TERMINAL_DEVICE="${WARP_TERMINAL_DEVICE:-/dev/tty}"
-printf '\033]777;notify;%s;%s\007' "$TITLE" "$BODY" 2>/dev/null > "$TERMINAL_DEVICE" || true
+printf -v SEQ '\033]777;notify;%s;%s\007' "$TITLE" "$BODY"
+emit_terminal_sequence "$SEQ"

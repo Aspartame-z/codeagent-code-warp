@@ -46,7 +46,8 @@ CodeAgent 已支持 marketplace、plugin manifest、`hooks/hooks.json` 以及本
 
 `plugins/warp/hooks/hooks.json` 保留现有七个事件和 matcher，但所有命令改用
 `${CODEAGENT3_PLUGIN_ROOT}`。CodeAgent 在执行插件 hook 前将该变量替换为插件安装目录，
-并在子进程环境中提供同名变量。
+并在子进程环境中提供同名变量。命令需要用完整双引号包住替换后的脚本路径，确保插件
+安装目录包含空格时仍作为单个 shell 命令路径解析。
 
 SessionStart 不再探测 `claude --version`，也不再读写 `CLAUDE_ENV_FILE`。本插件不需要
 跨 hook 缓存 CodeAgent 版本，因此不会向 `CODEAGENT3_ENV_FILE` 写入无用状态。
@@ -83,13 +84,21 @@ CodeAgent 的 `last_assistant_message`；用户问题仍从 transcript 的最后
 ## OSC 输出与旧版 Warp
 
 CodeAgent 当前不接受 Claude Code 的 `terminalSequence` hook JSON 字段，因此删除
-Claude Code 版本比较和 `terminalSequence` stdout 降级。`emit-terminal-sequence.sh` 只负责
-将 OSC 写入终端设备；默认设备为 `/dev/tty`，测试通过 `WARP_TERMINAL_DEVICE` 指向临时
-文件。
+Claude Code 版本比较和 `terminalSequence` stdout 降级。CodeAgent 以 detached 方式执行
+hook，Unix 子进程没有 controlling terminal，Windows 子进程也不继承 console，因此
+`emit-terminal-sequence.sh` 不能假设 `/dev/tty` 可用。
+
+显式设置 `WARP_TERMINAL_DEVICE` 时，emitter 直接向该路径精确写入原始字节，用于测试和
+受控覆盖。未设置时，macOS/Linux 从 hook PID 开始沿真实父 PID 链最多检查 12 层，选择
+第一个通过安全格式校验的 TTY 并写入 `/dev/<tty>`。Windows Git Bash 将 OSC 的原始
+UTF-8 字节编码为 base64，调用内置 Windows PowerShell helper；helper 通过
+`Get-CimInstance Win32_Process` 建立父 PID 链，从最近父进程开始逐一 attach console，
+通过 `CONOUT$` 写入且仅在全部字节成功写入后返回成功。所有路径都保持 stdout/stderr
+静默并采用 best-effort 降级。
 
 无法打开终端设备时，脚本返回成功且不写 stdout，避免 CodeAgent 将 OSC 当成 hook 文本
 或无效 JSON。Warp 未声明结构化协议、Warp 版本缺失或处于已知不兼容版本时，继续进入
-legacy 分支。legacy 通知标题和注释统一改为 CodeAgent，但不改变其纯文本 OSC 格式。
+legacy 分支。legacy 通知复用同一 emitter，标题和协议保持不变。
 
 ## 错误处理
 
@@ -124,6 +133,10 @@ Claude Code 重启、`/reload-plugins` 或 Oz cloud agent。
 - `stop_hook_active` 不产生重复通知。
 - 结构化与 legacy 路由符合 Warp 环境变量和版本判断。
 - OSC 完整写入测试终端设备，stdout 保持为空；设备不可写时仍成功退出。
+- detached Unix hook 能从模拟父 PID 链解析最近的安全 TTY，并拒绝循环和非法设备名。
+- Windows helper 通过 Windows PowerShell 5.1 parser，且真实 detached CodeAgent 会话能
+  通过祖先 console 发送 OSC。
+- 插件目录包含空格时，七个带完整双引号的 hook 命令仍能成功执行。
 - 缺少 `jq` 和无效可选字段不会导致 hook 失败。
 
 增加仓库结构检查，验证：
@@ -152,3 +165,16 @@ CodeAgent 会话。
 - CodeAgent 能从本 marketplace 安装并加载 `warp` 插件。
 - Warp 能收到 `agent: "codeagent"` 的结构化通知和旧版纯文本通知。
 - 仓库不再包含 Oz 插件或 Claude Code 专用清单、变量、脚本分支和用户文档。
+
+## Final-review remediation
+
+最终整体审查确认原设计中的 `/dev/tty` 默认假设与 CodeAgent detached hook 模型冲突，
+并确认未引用的 hook 脚本路径在含空格安装目录中会被 shell 拆分。本轮补救将终端传输
+改为祖先 TTY/console 解析、统一 legacy 与 structured emitter，并将七个 hook 命令完整
+引用。回归测试先得到 `200 passed, 6 failed` 的预期 RED 和 `209 passed, 0 failed` 的初始
+GREEN。真实 attach 随后发现 P/Invoke 类型可见性问题，补充测试得到
+`209 passed, 2 failed` 的 RED；安全自审又以 `211 passed, 1 failed` 证明内部空白 TTY
+必须拒绝，最终完整 suite 为 `212 passed, 0 failed`。开发版根/插件 validator、已安装版
+根 validator、18 个 shell 语法和 Windows PowerShell parser 均通过；含空格插件目录与
+无 override 的真实 CodeAgent 会话三个事件均成功。内置 Windows PowerShell helper 的
+生产等价测量为 1357 ms，exit code 为 0 且 stderr 为空。

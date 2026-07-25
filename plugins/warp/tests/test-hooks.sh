@@ -130,6 +130,21 @@ assert_file_contains() {
     fi
 }
 
+assert_file_not_contains() {
+    local test_name="$1"
+    local path="$2"
+    local unexpected="$3"
+    if ! grep -Fq -- "$unexpected" "$path"; then
+        echo "  ✓ $test_name"
+        PASSED=$((PASSED + 1))
+    else
+        echo "  ✗ $test_name"
+        echo "    unexpected text: $unexpected"
+        echo "    file: $path"
+        FAILED=$((FAILED + 1))
+    fi
+}
+
 # --- Tests ---
 
 echo "=== CodeAgent plugin structure ==="
@@ -163,7 +178,19 @@ fi
 
 if [ -f "$HOOKS_PATH" ]; then
     assert_json_field "hooks define exactly seven commands" "$(cat "$HOOKS_PATH")" '[.hooks[][] | .hooks[] | .command] | length' "7"
-    assert_json_field "hook commands use CodeAgent plugin root" "$(cat "$HOOKS_PATH")" '[.hooks[][] | .hooks[] | .command | startswith("${CODEAGENT3_PLUGIN_ROOT}/")] | all' "true"
+    EXPECTED_HOOK_ROUTES='Notification:idle_prompt:"${CODEAGENT3_PLUGIN_ROOT}/scripts/on-notification.sh"|PermissionRequest::"${CODEAGENT3_PLUGIN_ROOT}/scripts/on-permission-request.sh"|PostToolUse::"${CODEAGENT3_PLUGIN_ROOT}/scripts/on-post-tool-use.sh"|SessionStart:startup|resume:"${CODEAGENT3_PLUGIN_ROOT}/scripts/on-session-start.sh"|Stop::"${CODEAGENT3_PLUGIN_ROOT}/scripts/on-stop.sh"|StopFailure::"${CODEAGENT3_PLUGIN_ROOT}/scripts/on-stop-failure.sh"|UserPromptSubmit::"${CODEAGENT3_PLUGIN_ROOT}/scripts/on-prompt-submit.sh"'
+    ACTUAL_HOOK_ROUTES=$(jq -r '
+        [.hooks | to_entries[]
+            | .key as $event
+            | .value[]
+            | .matcher as $matcher
+            | .hooks[]
+            | "\($event):\($matcher // ""):\(.command)"]
+        | sort
+        | join("|")
+    ' "$HOOKS_PATH" 2>/dev/null)
+    assert_eq "hook routes and quoted commands stay exact" \
+        "$EXPECTED_HOOK_ROUTES" "$ACTUAL_HOOK_ROUTES"
 fi
 
 echo ""
@@ -349,6 +376,60 @@ echo ""
 echo "=== emit-terminal-sequence.sh ==="
 
 source "$SCRIPT_DIR/../scripts/emit-terminal-sequence.sh"
+
+WINDOWS_TERMINAL_HELPER="$SCRIPT_DIR/../scripts/write-windows-terminal-sequence.ps1"
+LEGACY_NOTIFY_SCRIPT="$SCRIPT_DIR/../scripts/legacy/warp-notify.sh"
+
+assert_file_exists "Windows terminal helper exists" "$WINDOWS_TERMINAL_HELPER"
+assert_file_contains "Windows helper exports its native type" \
+    "$WINDOWS_TERMINAL_HELPER" 'public static class WarpConsoleNativeMethods'
+assert_file_contains "Windows helper exposes AttachConsole" \
+    "$WINDOWS_TERMINAL_HELPER" 'public static extern bool AttachConsole'
+assert_file_contains "legacy writer sources the shared emitter" \
+    "$LEGACY_NOTIFY_SCRIPT" 'source "$SCRIPT_DIR/../emit-terminal-sequence.sh"'
+assert_file_contains "legacy writer calls the shared emitter" \
+    "$LEGACY_NOTIFY_SCRIPT" 'emit_terminal_sequence "$SEQ"'
+assert_file_not_contains "legacy writer does not duplicate terminal writes" \
+    "$LEGACY_NOTIFY_SCRIPT" 'TERMINAL_DEVICE='
+
+if command -v powershell.exe >/dev/null 2>&1 && [ -f "$WINDOWS_TERMINAL_HELPER" ]; then
+    WINDOWS_TERMINAL_HELPER_NATIVE=$(cygpath -w "$WINDOWS_TERMINAL_HELPER" 2>/dev/null || printf '%s' "$WINDOWS_TERMINAL_HELPER")
+    WARP_PS_HELPER_PATH="$WINDOWS_TERMINAL_HELPER_NATIVE" powershell.exe \
+        -NoProfile -NonInteractive -Command \
+        '$errors = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:WARP_PS_HELPER_PATH, [ref]$null, [ref]$errors); if ($errors.Count -ne 0) { exit 1 }' \
+        >/dev/null 2>&1
+    assert_eq "Windows terminal helper parses with Windows PowerShell" "0" "$?"
+fi
+
+if declare -F resolve_ancestor_terminal_device >/dev/null 2>&1; then
+    ps() {
+        case "$*" in
+            '-o tty= -p 100') printf '%s\n' '?' ;;
+            '-o ppid= -p 100') printf '%s\n' '200' ;;
+            '-o tty= -p 200') printf '%s\n' 'pts/7' ;;
+            '-o ppid= -p 200') printf '%s\n' '1' ;;
+            '-o tty= -p 300') printf '%s\n' '?' ;;
+            '-o ppid= -p 300') printf '%s\n' '301' ;;
+            '-o tty= -p 301') printf '%s\n' '../../etc/passwd' ;;
+            '-o ppid= -p 301') printf '%s\n' '300' ;;
+            '-o tty= -p 400') printf '%s\n' 'pts/ 7' ;;
+            '-o ppid= -p 400') printf '%s\n' '1' ;;
+            *) return 1 ;;
+        esac
+    }
+
+    assert_eq "ancestor terminal resolver finds the nearest valid tty" \
+        "/dev/pts/7" "$(resolve_ancestor_terminal_device 100)"
+    assert_eq "ancestor terminal resolver rejects loops and invalid tty paths" \
+        "" "$(resolve_ancestor_terminal_device 300)"
+    assert_eq "ancestor terminal resolver rejects internal whitespace" \
+        "" "$(resolve_ancestor_terminal_device 400)"
+    assert_eq "ancestor terminal resolver rejects invalid starting pids" \
+        "" "$(resolve_ancestor_terminal_device not-a-pid)"
+    unset -f ps
+else
+    assert_eq "emitter exposes ancestor terminal resolver" "defined" "missing"
+fi
 
 echo ""
 echo "--- Direct terminal emission ---"

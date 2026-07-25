@@ -4,9 +4,9 @@
 
 **Goal:** Convert the repository into a CodeAgent-only Warp notification plugin, remove `oz-harness-support`, and preserve structured and legacy Warp notifications.
 
-**Architecture:** Keep the existing shell-hook layout and OSC 777 protocol, but move manifests to `.cac-plugin`, execute hooks through `CODEAGENT3_PLUGIN_ROOT`, emit `agent: "codeagent"`, and write terminal sequences directly to a configurable tty device. Shared shell helpers own jq availability and transcript extraction so every hook follows the same failure behavior.
+**Architecture:** Keep the existing shell-hook layout and OSC 777 protocol, but move manifests to `.cac-plugin`, execute hooks through `CODEAGENT3_PLUGIN_ROOT`, emit `agent: "codeagent"`, and deliver terminal sequences through a detached ancestor terminal or console. Shared shell helpers own jq availability, transcript extraction, and OSC emission so every hook follows the same failure behavior.
 
-**Tech Stack:** Bash, jq, JSON plugin manifests, CodeAgent plugin CLI, Warp OSC 777
+**Tech Stack:** Bash, Windows PowerShell 5.1, jq, JSON plugin manifests, CodeAgent plugin CLI, Warp OSC 777
 
 ---
 
@@ -16,12 +16,13 @@
 - Create `plugins/warp/.cac-plugin/plugin.json`: CodeAgent-only Warp plugin manifest at version 3.0.0.
 - Create `plugins/warp/scripts/jq-guard.sh`: shared jq availability check and SessionStart warning.
 - Create `plugins/warp/scripts/transcript.sh`: shared extraction and truncation helpers for CodeAgent JSONL transcripts.
-- Modify `plugins/warp/hooks/hooks.json`: resolve all hook scripts through `CODEAGENT3_PLUGIN_ROOT`.
+- Modify `plugins/warp/hooks/hooks.json`: resolve and fully quote all hook scripts through `CODEAGENT3_PLUGIN_ROOT`.
 - Modify `plugins/warp/scripts/build-payload.sh`: identify payloads as CodeAgent.
-- Modify `plugins/warp/scripts/emit-terminal-sequence.sh`: direct-only tty emission with a test device override.
+- Modify `plugins/warp/scripts/emit-terminal-sequence.sh`: keep the test-device override and resolve detached ancestor terminals on each platform.
+- Create `plugins/warp/scripts/write-windows-terminal-sequence.ps1`: attach to an ancestor Windows console and write raw OSC bytes.
 - Modify `plugins/warp/scripts/warp-notify.sh`: document and use CodeAgent-compatible OSC behavior.
 - Modify all `plugins/warp/scripts/on-*.sh`: apply jq guards and CodeAgent input semantics.
-- Modify `plugins/warp/scripts/legacy/*.sh`: use CodeAgent wording, transcript helpers, and configurable tty output.
+- Modify `plugins/warp/scripts/legacy/*.sh`: use CodeAgent wording, transcript helpers, and the shared terminal emitter.
 - Modify `plugins/warp/tests/test-hooks.sh`: test repository structure, payloads, tty output, guards, transcript extraction, and routing.
 - Modify `README.md`: CodeAgent-only installation, operation, requirements, and uninstall instructions.
 - Delete `.claude-plugin/`: remove the legacy marketplace manifest.
@@ -299,7 +300,7 @@ In `plugins/warp/scripts/build-payload.sh`, change the common jq arguments to:
 In `plugins/warp/hooks/hooks.json`, preserve event names and matchers and replace every command prefix so each command follows this exact form:
 
 ```json
-"command": "${CODEAGENT3_PLUGIN_ROOT}/scripts/on-session-start.sh"
+"command": "\"${CODEAGENT3_PLUGIN_ROOT}/scripts/on-session-start.sh\""
 ```
 
 Use the corresponding existing script name for each event: `on-stop.sh`, `on-notification.sh`, `on-permission-request.sh`, `on-prompt-submit.sh`, `on-post-tool-use.sh`, and `on-stop-failure.sh`.
@@ -321,17 +322,18 @@ git add plugins/warp/hooks/hooks.json plugins/warp/scripts/build-payload.sh plug
 git commit -m "feat: 【AI】【Codex】切换 CodeAgent Hook 身份"
 ```
 
-### Task 3: Emit OSC Directly to the Terminal Device
+### Task 3: Emit OSC Without Hook Stdout
 
 **Files:**
 - Modify: `plugins/warp/tests/test-hooks.sh`
 - Modify: `plugins/warp/scripts/emit-terminal-sequence.sh`
+- Create: `plugins/warp/scripts/write-windows-terminal-sequence.ps1`
 - Modify: `plugins/warp/scripts/warp-notify.sh`
 - Modify: `plugins/warp/scripts/legacy/warp-notify.sh`
 
-- [ ] **Step 1: Replace Claude version tests with direct tty tests**
+- [ ] **Step 1: Replace version tests with detached-terminal tests**
 
-Remove the version comparison, version parsing, `_supports_terminal_sequence`, and `CLAUDE_CODE_VERSION` test blocks. Keep sourcing `emit-terminal-sequence.sh`, then add:
+Remove the version comparison, version parsing, `_supports_terminal_sequence`, and old version-variable test blocks. Keep sourcing `emit-terminal-sequence.sh`; test exact bytes and silent failure through `WARP_TERMINAL_DEVICE`, then mock `ps` to verify the nearest valid ancestor TTY, loop handling, and unsafe TTY rejection. Assert that the Windows helper exists and parses with Windows PowerShell 5.1.
 
 ```bash
 echo ""
@@ -363,33 +365,22 @@ Expected: FAIL because the current emitter ignores `WARP_TERMINAL_DEVICE` and ma
 
 - [ ] **Step 3: Replace the emitter implementation**
 
-Replace `plugins/warp/scripts/emit-terminal-sequence.sh` with:
+Keep an explicitly set `WARP_TERMINAL_DEVICE` as the highest-priority exact-byte output. Without an override, inspect at most 12 real ancestors on macOS/Linux and write only to a safely validated `/dev/<tty>`. On MINGW/MSYS/CYGWIN, base64 the raw bytes and invoke `write-windows-terminal-sequence.ps1` silently.
+
+- [ ] **Step 4: Make the legacy writer use the shared emitter**
+
+Construct the unchanged legacy OSC frame and delegate it to the shared emitter:
 
 ```bash
-#!/bin/bash
-# Writes an OSC terminal sequence without using hook stdout.
-
-emit_terminal_sequence() {
-    local seq="$1"
-    local terminal_device="${WARP_TERMINAL_DEVICE:-/dev/tty}"
-
-    [ -z "$seq" ] && return 0
-    printf '%s' "$seq" > "$terminal_device" 2>/dev/null || true
-}
-```
-
-- [ ] **Step 4: Make the legacy writer use the same terminal override**
-
-Replace the final write in `plugins/warp/scripts/legacy/warp-notify.sh` with:
-
-```bash
-TERMINAL_DEVICE="${WARP_TERMINAL_DEVICE:-/dev/tty}"
-printf '\033]777;notify;%s;%s\007' "$TITLE" "$BODY" > "$TERMINAL_DEVICE" 2>/dev/null || true
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/../emit-terminal-sequence.sh"
+printf -v SEQ '\033]777;notify;%s;%s\007' "$TITLE" "$BODY"
+emit_terminal_sequence "$SEQ"
 ```
 
 Update `plugins/warp/scripts/warp-notify.sh` comments to state that CodeAgent hook stdout never carries terminal sequences.
 
-- [ ] **Step 5: Run the tests and confirm direct tty behavior is green**
+- [ ] **Step 5: Run the tests and confirm detached terminal behavior is green**
 
 Run:
 
@@ -927,12 +918,37 @@ git log --oneline --decorate upstream/main..HEAD
 
 Expected: `git diff --check` exits 0, `git status --short` is empty, and every new commit title contains both `【AI】` and `【Codex】`.
 
-- [ ] **Step 7: Push the completed branch without creating a PR**
+- [ ] **Step 7: Keep the verified commit local pending user review**
 
 Run:
 
 ```bash
-git push origin codex/feat-codeagent-warp-support
+git status --short --branch
+git log -1 --oneline
 ```
 
-Expected: `origin/codex/feat-codeagent-warp-support` advances to the verified implementation commit. Do not run `gup` and do not create a PR until the user requests it after reviewing the complete implementation.
+Expected: the verified commit exists locally and the branch is not pushed. Do not run `gup` or create a PR until the user requests it after reviewing the complete implementation.
+
+### Task 8: Final-review Detached Hook Remediation
+
+**Files:**
+- Modify: `plugins/warp/tests/test-hooks.sh`
+- Modify: `plugins/warp/hooks/hooks.json`
+- Modify: `plugins/warp/scripts/emit-terminal-sequence.sh`
+- Create: `plugins/warp/scripts/write-windows-terminal-sequence.ps1`
+- Modify: `plugins/warp/scripts/legacy/warp-notify.sh`
+- Modify: `README.md`
+- Modify: `docs/superpowers/specs/2026-07-25-codeagent-warp-design.md`
+- Modify: `docs/superpowers/plans/2026-07-25-codeagent-warp-implementation.md`
+
+Final review established that detached CodeAgent hooks cannot rely on a controlling terminal or an inherited Windows console. It also found that replacing an unquoted plugin-root variable does not preserve a script path containing spaces.
+
+- [x] Add exact quoted-route, shared-emitter, PowerShell parser, ancestor TTY, loop, and unsafe-device regression tests.
+- [x] Run the full Git Bash suite before production edits: expected RED was `200 passed, 6 failed`.
+- [x] Implement override-first output, Unix ancestor TTY resolution, Windows ancestor console attachment, and shared legacy emission.
+- [x] Run the full Git Bash suite after implementation and follow-up review: final GREEN was `212 passed, 0 failed`.
+- [x] Run root/plugin/installed validators, 18 shell syntax checks, PowerShell parsing, diff checks, brand scans, and manifest/version checks.
+- [x] Run the formal Windows helper from a detached CodeAgent hook: Windows PowerShell returned 0 with empty stderr in 1357 ms.
+- [x] Copy the plugin to a repository-local path containing spaces and verify real SessionStart, UserPromptSubmit, and Stop hook traces through `--plugin-dir`; all three returned success and the 366-byte override output had valid OSC framing.
+- [x] Run the formal emitter without `WARP_TERMINAL_DEVICE`; SessionStart, UserPromptSubmit, and Stop each returned success with no hook errors.
+- [x] Commit without pushing, using `fix: 【AI】【Codex】适配 CodeAgent detached Hook 终端`.

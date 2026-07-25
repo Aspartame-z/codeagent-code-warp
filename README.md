@@ -22,6 +22,7 @@ Restart CodeAgent after installation so the new hooks are loaded.
 - Warp terminal on macOS, Linux, or Windows
 - CodeAgent CLI with plugin and hook support
 - Bash and `jq`
+- Windows PowerShell 5.1 (included with Windows) when running on Windows
 
 ## How It Works
 
@@ -36,6 +37,8 @@ The plugin registers these CodeAgent hooks:
 - `PostToolUse`
 
 On modern Warp clients with structured CLI-agent notification support, all seven CodeAgent hook events are mapped to CLI-agent payloads and sent through OSC 777.
+
+CodeAgent runs hooks as detached processes. On macOS and Linux, the plugin walks the hook's ancestor process chain to find the nearest terminal device. On Windows, its Windows PowerShell helper follows the real parent-process chain, attaches to the nearest available ancestor console, and writes the same raw OSC bytes. This transport stays silent and never uses hook stdout.
 
 Structured payloads include the negotiated protocol version (`v`), `agent: "codeagent"`, session ID (`session_id`), working directory (`cwd`), project name (`project`), and event-specific fields.
 
