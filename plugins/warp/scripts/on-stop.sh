@@ -1,5 +1,5 @@
 #!/bin/bash
-# Hook script for Claude Code Stop event
+# Hook script for CodeAgent Stop event
 # Sends a structured Warp notification when Claude completes a task
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,7 +22,7 @@ if [ "$STOP_HOOK_ACTIVE" = "true" ]; then
 fi
 
 # Extract the last user prompt and assistant response from the transcript.
-# Small delay to allow Claude Code to flush the current turn to the transcript file.
+# Small delay to allow CodeAgent to flush the current turn to the transcript file.
 # The Stop hook fires before the transcript is fully written.
 TRANSCRIPT_PATH=$(echo "$INPUT" | jq -r '.transcript_path // empty' 2>/dev/null)
 sleep 0.3

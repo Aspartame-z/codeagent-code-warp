@@ -1,6 +1,6 @@
 #!/bin/bash
-# Hook script for Claude Code StopFailure event
-# Sends a structured Warp notification when Claude's turn ends due to an API error
+# Hook script for CodeAgent StopFailure event
+# Sends a structured Warp notification when CodeAgent's turn ends due to an API error
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/should-use-structured.sh"

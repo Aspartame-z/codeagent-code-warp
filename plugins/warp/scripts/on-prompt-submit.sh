@@ -1,5 +1,5 @@
 #!/bin/bash
-# Hook script for Claude Code UserPromptSubmit event
+# Hook script for CodeAgent UserPromptSubmit event
 # Sends a structured Warp notification when the user submits a prompt,
 # transitioning the session status from idle/blocked back to running.
 

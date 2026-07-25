@@ -1,5 +1,5 @@
 #!/bin/bash
-# Hook script for Claude Code PermissionRequest event
+# Hook script for CodeAgent PermissionRequest event
 # Sends a structured Warp notification when Claude needs permission to run a tool
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
