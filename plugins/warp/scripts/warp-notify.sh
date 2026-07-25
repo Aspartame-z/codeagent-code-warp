@@ -5,10 +5,7 @@
 # For structured Warp notifications, title should be "warp://cli-agent"
 # and body should be a JSON string matching the cli-agent notification schema.
 #
-# Output behavior:
-#   - On old Claude Code: writes OSC 777 directly to /dev/tty (no stdout)
-#   - On new Claude Code (>= 2.1.141): prints {terminalSequence: ...} JSON to
-#     stdout so the caller can pass it through as hook output
+# The OSC 777 sequence is delivered to the terminal via /dev/tty.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/should-use-structured.sh"
