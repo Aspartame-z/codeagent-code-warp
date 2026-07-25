@@ -119,6 +119,7 @@ if [ -f "$PLUGIN_MANIFEST_PATH" ]; then
 fi
 
 if [ -f "$HOOKS_PATH" ]; then
+    assert_json_field "hooks define exactly seven commands" "$(cat "$HOOKS_PATH")" '[.hooks[][] | .hooks[] | .command] | length' "7"
     assert_json_field "hook commands use CodeAgent plugin root" "$(cat "$HOOKS_PATH")" '[.hooks[][] | .hooks[] | .command | startswith("${CODEAGENT3_PLUGIN_ROOT}/")] | all' "true"
 fi
 
