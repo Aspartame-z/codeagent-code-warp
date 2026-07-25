@@ -1,6 +1,6 @@
 #!/bin/bash
 # Hook script for CodeAgent Stop event
-# Sends a structured Warp notification when Claude completes a task
+# Sends a structured Warp notification when CodeAgent completes a task
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/should-use-structured.sh"
