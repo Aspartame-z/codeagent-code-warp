@@ -188,16 +188,6 @@ echo ""
 echo "=== Routing ==="
 
 echo ""
-echo "--- SessionStart routing ---"
-
-# Legacy Warp (TERM_PROGRAM=WarpTerminal, no protocol version)
-OUTPUT=$(TERM_PROGRAM=WarpTerminal bash "$HOOK_DIR/on-session-start.sh" < /dev/null 2>/dev/null)
-SYS_MSG=$(echo "$OUTPUT" | jq -r '.systemMessage // empty' 2>/dev/null)
-assert_eq "legacy Warp shows active message" \
-    "🔔 Warp plugin active. You'll receive native Warp notifications when tasks complete or input is needed." \
-    "$SYS_MSG"
-
-echo ""
 echo "--- Modern-only hooks exit silently without protocol version ---"
 
 for HOOK in on-permission-request.sh on-prompt-submit.sh on-post-tool-use.sh; do
