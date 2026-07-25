@@ -15,6 +15,7 @@ if ! should_use_structured; then
 fi
 
 source "$SCRIPT_DIR/build-payload.sh"
+source "$SCRIPT_DIR/transcript.sh"
 
 # Read hook input from stdin
 INPUT=$(cat)
@@ -25,48 +26,12 @@ if [ "$STOP_HOOK_ACTIVE" = "true" ]; then
     exit 0
 fi
 
-# Extract the last user prompt and assistant response from the transcript.
-# Small delay to allow Claude Code to flush the current turn to the transcript file.
-# The Stop hook fires before the transcript is fully written.
 TRANSCRIPT_PATH=$(echo "$INPUT" | jq -r '.transcript_path // empty' 2>/dev/null)
-sleep 0.3
-QUERY=""
-RESPONSE=""
-if [ -n "$TRANSCRIPT_PATH" ] && [ -f "$TRANSCRIPT_PATH" ]; then
-    # Get the last human prompt from the transcript.
-    # "user" type messages include both human prompts and tool-result messages.
-    # Human prompts have content that is either a plain string or an array
-    # containing {type:"text"} blocks. Tool-result messages have content arrays
-    # containing only {type:"tool_result"} blocks. We filter to messages that
-    # have at least one "text" block (or are a plain string).
-    QUERY=$(jq -rs '
-        [
-            .[] | select(.type == "user") |
-            if .message.content | type == "string" then .
-            elif [.message.content[] | select(.type == "text")] | length > 0 then .
-            else empty
-            end
-        ] | last |
-        if .message.content | type == "array"
-        then [.message.content[] | select(.type == "text") | .text] | join(" ")
-        else .message.content // empty
-        end
-    ' "$TRANSCRIPT_PATH" 2>/dev/null)
-
-    # Get the last assistant response
-    RESPONSE=$(jq -rs '
-        [.[] | select(.type == "assistant" and .message.content)] | last |
-        [.message.content[] | select(.type == "text") | .text] | join(" ")
-    ' "$TRANSCRIPT_PATH" 2>/dev/null)
-
-    # Truncate for notification display
-    if [ -n "$QUERY" ] && [ ${#QUERY} -gt 200 ]; then
-        QUERY="${QUERY:0:197}..."
-    fi
-    if [ -n "$RESPONSE" ] && [ ${#RESPONSE} -gt 200 ]; then
-        RESPONSE="${RESPONSE:0:197}..."
-    fi
-fi
+QUERY=$(extract_last_user_prompt "$TRANSCRIPT_PATH")
+RESPONSE=$(echo "$INPUT" | jq -r '.last_assistant_message // empty' 2>/dev/null)
+[ -n "$RESPONSE" ] || RESPONSE=$(extract_last_assistant_response "$TRANSCRIPT_PATH")
+QUERY=$(truncate_text "$QUERY" 200)
+RESPONSE=$(truncate_text "$RESPONSE" 200)
 
 BODY=$(build_payload "$INPUT" "stop" \
     --arg query "$QUERY" \

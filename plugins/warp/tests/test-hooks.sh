@@ -510,6 +510,77 @@ done
 cleanup_no_jq_test_files
 trap - EXIT
 
+echo ""
+echo "=== transcript.sh ==="
+
+TRANSCRIPT_FILE=$(mktemp)
+TTY_FILE=$(mktemp)
+
+cleanup_codeagent_stop_test_files() {
+    rm -f "$TRANSCRIPT_FILE" "$TTY_FILE"
+    unset WARP_CLI_AGENT_PROTOCOL_VERSION WARP_CLIENT_VERSION \
+        WARP_TERMINAL_DEVICE
+}
+trap cleanup_codeagent_stop_test_files EXIT
+
+source "$SCRIPT_DIR/transcript.sh"
+printf '%s\n' \
+    '{"type":"user","message":{"content":"first prompt"}}' \
+    '{"type":"user","message":{"content":[{"type":"tool_result","content":"ignored"}]}}' \
+    '{"type":"user","message":{"content":[{"type":"text","text":"latest"},{"type":"text","text":"prompt"}]}}' \
+    '{"type":"assistant","message":{"content":[{"type":"text","text":"transcript response"}]}}' \
+    > "$TRANSCRIPT_FILE"
+
+assert_eq "extracts latest human prompt" "latest prompt" \
+    "$(extract_last_user_prompt "$TRANSCRIPT_FILE")"
+assert_eq "extracts last assistant response" "transcript response" \
+    "$(extract_last_assistant_response "$TRANSCRIPT_FILE")"
+assert_eq "missing transcript returns empty prompt" "" \
+    "$(extract_last_user_prompt "$TRANSCRIPT_FILE.missing")"
+assert_eq "truncates text to requested length" "1234567..." \
+    "$(truncate_text '123456789012' 10)"
+
+echo ""
+echo "--- CodeAgent Stop routing ---"
+
+export WARP_CLI_AGENT_PROTOCOL_VERSION=1
+export WARP_CLIENT_VERSION="v0.2026.04.01.08.00.stable_00"
+export WARP_TERMINAL_DEVICE="$TTY_FILE"
+
+printf '%s' "$(jq -nc \
+    --arg transcript_path "$TRANSCRIPT_FILE" \
+    '{session_id:"s1",cwd:"/tmp/proj",transcript_path:$transcript_path,stop_hook_active:false,last_assistant_message:"CodeAgent final response"}')" \
+    | bash "$HOOK_DIR/on-stop.sh"
+STOP_OSC=$(cat "$TTY_FILE")
+case "$STOP_OSC" in *'"query":"latest prompt"'*) STOP_QUERY_OK=true ;; *) STOP_QUERY_OK=false ;; esac
+case "$STOP_OSC" in *'"response":"CodeAgent final response"'*) STOP_RESPONSE_OK=true ;; *) STOP_RESPONSE_OK=false ;; esac
+assert_eq "Stop sends latest user prompt" "true" "$STOP_QUERY_OK"
+assert_eq "Stop prefers last_assistant_message" "true" "$STOP_RESPONSE_OK"
+
+: > "$TTY_FILE"
+printf '%s' '{"session_id":"s1","cwd":"/tmp/proj","stop_hook_active":true}' \
+    | bash "$HOOK_DIR/on-stop.sh"
+assert_eq "active Stop hook emits nothing" "" "$(cat "$TTY_FILE")"
+
+: > "$TTY_FILE"
+printf '%s' '{"session_id":"s1","cwd":"/tmp/proj","error":"rate_limit","last_assistant_message":"Try again later"}' \
+    | bash "$HOOK_DIR/on-stop-failure.sh"
+FAILURE_OSC=$(cat "$TTY_FILE")
+case "$FAILURE_OSC" in *'"error_type":"rate_limit"'*) FAILURE_TYPE_OK=true ;; *) FAILURE_TYPE_OK=false ;; esac
+case "$FAILURE_OSC" in *'"response":"Try again later"'*) FAILURE_RESPONSE_OK=true ;; *) FAILURE_RESPONSE_OK=false ;; esac
+assert_eq "StopFailure sends CodeAgent error type" "true" "$FAILURE_TYPE_OK"
+assert_eq "StopFailure sends CodeAgent error message" "true" "$FAILURE_RESPONSE_OK"
+
+: > "$TTY_FILE"
+printf '%s' 'not-json' | bash "$HOOK_DIR/on-permission-request.sh"
+PERMISSION_OSC=$(cat "$TTY_FILE")
+case "$PERMISSION_OSC" in *'"tool_input":{}'*) PERMISSION_INPUT_OK=true ;; *) PERMISSION_INPUT_OK=false ;; esac
+assert_eq "invalid permission input falls back to an empty object" \
+    "true" "$PERMISSION_INPUT_OK"
+
+cleanup_codeagent_stop_test_files
+trap - EXIT
+
 # --- Summary ---
 
 echo ""

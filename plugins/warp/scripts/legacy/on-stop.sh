@@ -3,6 +3,7 @@
 # Sends a Warp notification when Claude completes a task
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/../transcript.sh"
 
 # Read hook input from stdin
 INPUT=$(cat)
@@ -15,16 +16,8 @@ MSG="Task completed"
 
 # Try to extract prompt and response from the transcript (JSONL format)
 if [ -n "$TRANSCRIPT_PATH" ] && [ -f "$TRANSCRIPT_PATH" ]; then
-    # Get the first user prompt
-    PROMPT=$(jq -rs '
-        [.[] | select(.type == "user")] | first | .message.content // empty
-    ' "$TRANSCRIPT_PATH" 2>/dev/null)
-    
-    # Get the last assistant response
-    RESPONSE=$(jq -rs '
-        [.[] | select(.type == "assistant" and .message.content)] | last |
-        [.message.content[] | select(.type == "text") | .text] | join(" ")
-    ' "$TRANSCRIPT_PATH" 2>/dev/null)
+    PROMPT=$(extract_last_user_prompt "$TRANSCRIPT_PATH")
+    RESPONSE=$(extract_last_assistant_response "$TRANSCRIPT_PATH")
     
     if [ -n "$PROMPT" ] && [ -n "$RESPONSE" ]; then
         # Truncate prompt to 50 chars
