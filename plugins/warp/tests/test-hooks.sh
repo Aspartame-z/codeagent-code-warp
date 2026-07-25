@@ -539,16 +539,14 @@ run_hook() {
     printf '%s' "$input" | bash "$HOOK_DIR/$hook_name" \
         > "$HOOK_STDOUT_FILE" 2> "$HOOK_STDERR_FILE"
     HOOK_STATUS=$?
-    HOOK_STDOUT=$(< "$HOOK_STDOUT_FILE")
-    HOOK_STDERR=$(< "$HOOK_STDERR_FILE")
     HOOK_OSC=$(< "$TTY_FILE")
 }
 
 assert_hook_call_silent() {
     local test_name="$1"
     assert_eq "$test_name exits 0" "0" "$HOOK_STATUS"
-    assert_eq "$test_name keeps stdout empty" "" "$HOOK_STDOUT"
-    assert_eq "$test_name keeps stderr empty" "" "$HOOK_STDERR"
+    assert_file_empty "$test_name keeps stdout empty" "$HOOK_STDOUT_FILE"
+    assert_file_empty "$test_name keeps stderr empty" "$HOOK_STDERR_FILE"
 }
 
 extract_structured_osc_payload() {
@@ -562,15 +560,30 @@ extract_structured_osc_payload() {
     esac
     osc="${osc#"$prefix"}"
     body="${osc%"$suffix"}"
-    printf '%s\n' "$body" | jq -e . >/dev/null 2>&1 || return 1
+    printf '%s\n' "$body" | \
+        jq -e -s 'length == 1 and (.[0] | type == "object")' \
+        >/dev/null 2>&1 || return 1
     printf '%s\n' "$body"
 }
+
+printf '\n' > "$HOOK_STDOUT_FILE"
+[ -s "$HOOK_STDOUT_FILE" ]
+SINGLE_NEWLINE_NONEMPTY_STATUS=$?
+assert_eq "file byte check sees a single newline as non-empty" \
+    "0" "$SINGLE_NEWLINE_NONEMPTY_STATUS"
+: > "$HOOK_STDOUT_FILE"
 
 INVALID_STRUCTURED_OSC=$'\033]777;notify;warp://cli-agent;not-json\007'
 extract_structured_osc_payload "$INVALID_STRUCTURED_OSC" >/dev/null
 INVALID_STRUCTURED_OSC_STATUS=$?
 assert_eq "structured OSC helper rejects invalid JSON body" \
     "1" "$INVALID_STRUCTURED_OSC_STATUS"
+
+CONCATENATED_STRUCTURED_OSC=$'\033]777;notify;warp://cli-agent;{}{} \007'
+extract_structured_osc_payload "$CONCATENATED_STRUCTURED_OSC" >/dev/null
+CONCATENATED_STRUCTURED_OSC_STATUS=$?
+assert_eq "structured OSC helper rejects concatenated JSON roots" \
+    "1" "$CONCATENATED_STRUCTURED_OSC_STATUS"
 
 source "$SCRIPT_DIR/transcript.sh"
 printf '%s\n' \
