@@ -46,7 +46,7 @@ build_payload() {
 
     # Build the payload: common fields + any extra args passed by the caller.
     # Extra args should be jq flag pairs like: --arg key "value" or --argjson key '{"a":1}'
-    jq -nc \
+    MSYS2_ARG_CONV_EXCL='*' jq -nc \
         --argjson v "$protocol_version" \
         --arg agent "claude" \
         --arg event "$event" \
