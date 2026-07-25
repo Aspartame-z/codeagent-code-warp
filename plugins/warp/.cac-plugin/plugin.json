@@ -1,0 +1,10 @@
+{
+  "name": "warp",
+  "description": "Warp terminal integration for CodeAgent with native notifications and session status",
+  "version": "3.0.0",
+  "author": {
+    "name": "Warp",
+    "url": "https://warp.dev"
+  },
+  "homepage": "https://github.com/Aspartame-z/codeagent-code-warp"
+}

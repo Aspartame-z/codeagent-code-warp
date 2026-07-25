@@ -45,7 +45,58 @@ assert_json_field() {
     assert_eq "$test_name" "$expected" "$actual"
 }
 
+PLUGIN_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd "$PLUGIN_ROOT/../.." && pwd)"
+
+assert_file_exists() {
+    local test_name="$1"
+    local path="$2"
+    if [ -f "$path" ]; then
+        echo "  ✓ $test_name"
+        PASSED=$((PASSED + 1))
+    else
+        echo "  ✗ $test_name"
+        echo "    missing: $path"
+        FAILED=$((FAILED + 1))
+    fi
+}
+
+assert_path_absent() {
+    local test_name="$1"
+    local path="$2"
+    if [ ! -e "$path" ]; then
+        echo "  ✓ $test_name"
+        PASSED=$((PASSED + 1))
+    else
+        echo "  ✗ $test_name"
+        echo "    unexpected path: $path"
+        FAILED=$((FAILED + 1))
+    fi
+}
+
 # --- Tests ---
+
+echo "=== CodeAgent plugin structure ==="
+
+MARKETPLACE_PATH="$REPO_ROOT/.cac-plugin/marketplace.json"
+PLUGIN_MANIFEST_PATH="$PLUGIN_ROOT/.cac-plugin/plugin.json"
+
+assert_file_exists "CodeAgent marketplace exists" "$MARKETPLACE_PATH"
+assert_file_exists "CodeAgent plugin manifest exists" "$PLUGIN_MANIFEST_PATH"
+assert_path_absent "Claude marketplace removed" "$REPO_ROOT/.claude-plugin"
+assert_path_absent "Claude plugin manifest removed" "$PLUGIN_ROOT/.claude-plugin"
+assert_path_absent "Oz plugin removed" "$REPO_ROOT/plugins/oz-harness-support"
+
+if [ -f "$MARKETPLACE_PATH" ]; then
+    assert_json_field "marketplace name" "$(cat "$MARKETPLACE_PATH")" ".name" "codeagent-code-warp"
+    assert_json_field "marketplace has one plugin" "$(cat "$MARKETPLACE_PATH")" ".plugins | length" "1"
+    assert_json_field "marketplace plugin is warp" "$(cat "$MARKETPLACE_PATH")" ".plugins[0].name" "warp"
+    assert_json_field "marketplace version is 3.0.0" "$(cat "$MARKETPLACE_PATH")" ".plugins[0].version" "3.0.0"
+fi
+
+if [ -f "$PLUGIN_MANIFEST_PATH" ]; then
+    assert_json_field "plugin version is 3.0.0" "$(cat "$PLUGIN_MANIFEST_PATH")" ".version" "3.0.0"
+fi
 
 echo "=== build-payload.sh ==="
 
