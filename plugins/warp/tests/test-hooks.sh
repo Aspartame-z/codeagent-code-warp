@@ -61,6 +61,19 @@ assert_file_exists() {
     fi
 }
 
+assert_directory_exists() {
+    local test_name="$1"
+    local path="$2"
+    if [ -d "$path" ]; then
+        echo "  ✓ $test_name"
+        PASSED=$((PASSED + 1))
+    else
+        echo "  ✗ $test_name"
+        echo "    missing directory: $path"
+        FAILED=$((FAILED + 1))
+    fi
+}
+
 assert_path_absent() {
     local test_name="$1"
     local path="$2"
@@ -89,8 +102,13 @@ assert_path_absent "Oz plugin removed" "$REPO_ROOT/plugins/oz-harness-support"
 
 if [ -f "$MARKETPLACE_PATH" ]; then
     assert_json_field "marketplace name" "$(cat "$MARKETPLACE_PATH")" ".name" "codeagent-code-warp"
+    assert_json_field "marketplace root has no description" "$(cat "$MARKETPLACE_PATH")" 'has("description")' "false"
+    assert_json_field "marketplace metadata description" "$(cat "$MARKETPLACE_PATH")" ".metadata.description" "Official Warp terminal integration for CodeAgent"
     assert_json_field "marketplace has one plugin" "$(cat "$MARKETPLACE_PATH")" ".plugins | length" "1"
     assert_json_field "marketplace plugin is warp" "$(cat "$MARKETPLACE_PATH")" ".plugins[0].name" "warp"
+    assert_json_field "marketplace plugin source" "$(cat "$MARKETPLACE_PATH")" ".plugins[0].source" "./plugins/warp"
+    MARKETPLACE_SOURCE=$(jq -r '.plugins[0].source' "$MARKETPLACE_PATH" 2>/dev/null)
+    assert_directory_exists "marketplace plugin source directory exists" "$REPO_ROOT/$MARKETPLACE_SOURCE"
     assert_json_field "marketplace version is 3.0.0" "$(cat "$MARKETPLACE_PATH")" ".plugins[0].version" "3.0.0"
 fi
 

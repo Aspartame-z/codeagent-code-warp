@@ -166,7 +166,9 @@ Create `.cac-plugin/marketplace.json` with:
 ```json
 {
   "name": "codeagent-code-warp",
-  "description": "Official Warp terminal integration for CodeAgent",
+  "metadata": {
+    "description": "Official Warp terminal integration for CodeAgent"
+  },
   "owner": {
     "name": "Warp",
     "url": "https://warp.dev"
