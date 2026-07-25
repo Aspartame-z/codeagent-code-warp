@@ -87,6 +87,34 @@ assert_path_absent() {
     fi
 }
 
+assert_file_empty() {
+    local test_name="$1"
+    local path="$2"
+    if [ ! -s "$path" ]; then
+        echo "  ✓ $test_name"
+        PASSED=$((PASSED + 1))
+    else
+        echo "  ✗ $test_name"
+        echo "    unexpected byte count: $(wc -c < "$path")"
+        FAILED=$((FAILED + 1))
+    fi
+}
+
+assert_files_equal() {
+    local test_name="$1"
+    local expected="$2"
+    local actual="$3"
+    if cmp -s "$expected" "$actual"; then
+        echo "  ✓ $test_name"
+        PASSED=$((PASSED + 1))
+    else
+        echo "  ✗ $test_name"
+        echo "    expected byte count: $(wc -c < "$expected")"
+        echo "    actual byte count:   $(wc -c < "$actual")"
+        FAILED=$((FAILED + 1))
+    fi
+}
+
 # --- Tests ---
 
 echo "=== CodeAgent plugin structure ==="
@@ -281,19 +309,64 @@ echo ""
 echo "--- Direct terminal emission ---"
 
 TTY_FILE=$(mktemp)
-export WARP_TERMINAL_DEVICE="$TTY_FILE"
-OUTPUT=$(emit_terminal_sequence "test-seq")
-assert_eq "terminal emission keeps stdout empty" "" "$OUTPUT"
-assert_eq "terminal device receives exact sequence" "test-seq" "$(cat "$TTY_FILE")"
+EXPECTED_FILE=$(mktemp)
+STDOUT_FILE=$(mktemp)
+STDERR_FILE=$(mktemp)
+LEGACY_TTY_FILE=$(mktemp)
+LEGACY_EXPECTED_FILE=$(mktemp)
 
-export WARP_TERMINAL_DEVICE="$TTY_FILE.missing/tty"
-OUTPUT=$(emit_terminal_sequence "ignored" 2>&1)
+cleanup_osc_test_files() {
+    rm -f "$TTY_FILE" "$EXPECTED_FILE" "$STDOUT_FILE" "$STDERR_FILE" \
+        "$LEGACY_TTY_FILE" "$LEGACY_EXPECTED_FILE"
+}
+trap cleanup_osc_test_files EXIT
+
+printf '%s' "test-seq" > "$EXPECTED_FILE"
+WARP_TERMINAL_DEVICE="$TTY_FILE" emit_terminal_sequence "test-seq" \
+    > "$STDOUT_FILE" 2> "$STDERR_FILE"
 STATUS=$?
-assert_eq "missing terminal device keeps stdout empty" "" "$OUTPUT"
-assert_eq "missing terminal device returns success" "0" "$STATUS"
+assert_eq "terminal emission returns success" "0" "$STATUS"
+assert_file_empty "terminal emission keeps stdout empty" "$STDOUT_FILE"
+assert_file_empty "terminal emission keeps stderr empty" "$STDERR_FILE"
+assert_files_equal "terminal device receives exact bytes" "$EXPECTED_FILE" "$TTY_FILE"
 
-rm -f "$TTY_FILE"
-unset WARP_TERMINAL_DEVICE
+: > "$STDOUT_FILE"
+: > "$STDERR_FILE"
+WARP_TERMINAL_DEVICE="$TTY_FILE.missing/tty" emit_terminal_sequence "ignored" \
+    > "$STDOUT_FILE" 2> "$STDERR_FILE"
+STATUS=$?
+assert_eq "missing terminal device returns success" "0" "$STATUS"
+assert_file_empty "missing terminal device keeps stdout empty" "$STDOUT_FILE"
+assert_file_empty "missing terminal device keeps stderr empty" "$STDERR_FILE"
+
+echo ""
+echo "--- Legacy terminal emission ---"
+
+printf '\033]777;notify;%s;%s\007' 'Title' 'Body' > "$LEGACY_EXPECTED_FILE"
+: > "$STDOUT_FILE"
+: > "$STDERR_FILE"
+WARP_TERMINAL_DEVICE="$LEGACY_TTY_FILE" \
+    bash "$SCRIPT_DIR/../scripts/legacy/warp-notify.sh" "Title" "Body" \
+    > "$STDOUT_FILE" 2> "$STDERR_FILE"
+STATUS=$?
+assert_eq "legacy terminal emission returns success" "0" "$STATUS"
+assert_file_empty "legacy terminal emission keeps stdout empty" "$STDOUT_FILE"
+assert_file_empty "legacy terminal emission keeps stderr empty" "$STDERR_FILE"
+assert_files_equal "legacy terminal device receives exact bytes" \
+    "$LEGACY_EXPECTED_FILE" "$LEGACY_TTY_FILE"
+
+: > "$STDOUT_FILE"
+: > "$STDERR_FILE"
+WARP_TERMINAL_DEVICE="$LEGACY_TTY_FILE.missing/tty" \
+    bash "$SCRIPT_DIR/../scripts/legacy/warp-notify.sh" "ignored" "ignored" \
+    > "$STDOUT_FILE" 2> "$STDERR_FILE"
+STATUS=$?
+assert_eq "missing legacy terminal device returns success" "0" "$STATUS"
+assert_file_empty "missing legacy terminal device keeps stdout empty" "$STDOUT_FILE"
+assert_file_empty "missing legacy terminal device keeps stderr empty" "$STDERR_FILE"
+
+cleanup_osc_test_files
+trap - EXIT
 
 # --- Routing tests ---
 # These test the hook scripts as subprocesses to verify routing behavior.
