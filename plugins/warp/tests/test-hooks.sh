@@ -12,6 +12,8 @@
 
 set -uo pipefail
 
+export MSYS2_ARG_CONV_EXCL="*"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../scripts" && pwd)"
 source "$SCRIPT_DIR/build-payload.sh"
 
@@ -100,9 +102,9 @@ assert_json_field "tool_input.command present" "$PAYLOAD" ".tool_input.command" 
 echo ""
 echo "--- Idle prompt event ---"
 PAYLOAD=$(build_payload '{"session_id":"s1","cwd":"/tmp/proj","notification_type":"idle_prompt"}' "idle_prompt" \
-    --arg summary "Claude is waiting for your input")
+    --arg summary "CodeAgent is waiting for your input")
 assert_json_field "event is idle_prompt" "$PAYLOAD" ".event" "idle_prompt"
-assert_json_field "summary present" "$PAYLOAD" ".summary" "Claude is waiting for your input"
+assert_json_field "summary present" "$PAYLOAD" ".summary" "CodeAgent is waiting for your input"
 
 echo ""
 echo "--- JSON special characters in values ---"

@@ -5,7 +5,7 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/should-use-structured.sh"
 
-# Legacy Warp clients that don't support structured events don't get a
+# Warp clients without structured-event support don't get a
 # stop_failure notification — they have no UI to act on it.
 if ! should_use_structured; then
     exit 0

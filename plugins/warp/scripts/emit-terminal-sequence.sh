@@ -13,5 +13,5 @@
 emit_terminal_sequence() {
     local seq="$1"
     [ -z "$seq" ] && return 0
-    printf '%s' "$seq" > /dev/tty 2>/dev/null || true
+    printf '%s' "$seq" 2>/dev/null > /dev/tty || true
 }
