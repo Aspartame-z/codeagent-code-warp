@@ -1,8 +1,8 @@
 #!/bin/bash
-# Tests for the Warp Claude Code plugin hook scripts.
+# Tests for the Warp CodeAgent plugin hook scripts.
 #
 # Validates that each hook script produces correctly structured JSON payloads
-# by piping mock Claude Code hook input into the scripts and checking the output.
+# by piping mock CodeAgent hook input into the scripts and checking the output.
 #
 # Usage: ./tests/test-hooks.sh
 #
