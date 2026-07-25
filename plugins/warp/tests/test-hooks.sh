@@ -763,16 +763,27 @@ trap - EXIT
 echo ""
 echo "=== CodeAgent-only branding ==="
 
+BRAND_PATTERN='claude|anthropic|(^|[^[:alnum:]_])oz([^[:alnum:]_]|$)'
+
+assert_eq "brand pattern detects standalone Oz" \
+    "Oz Cloud Agent Support" \
+    "$(printf '%s\n' 'Oz Cloud Agent Support' | grep -i -E "$BRAND_PATTERN")"
+assert_eq "brand pattern detects Anthropic" \
+    "Anthropic integration" \
+    "$(printf '%s\n' 'Anthropic integration' | grep -i -E "$BRAND_PATTERN")"
+
 BRAND_MATCHES=$(
-    grep -R -n -i -E 'claude|oz-harness-support' \
+    grep -R -n -i -E "$BRAND_PATTERN" \
         "$REPO_ROOT/README.md" \
         "$REPO_ROOT/.cac-plugin" \
         "$PLUGIN_ROOT/.cac-plugin" \
         "$PLUGIN_ROOT/hooks" \
         "$PLUGIN_ROOT/scripts" \
-        2>/dev/null || true
+        2>&1
 )
-assert_eq "runtime and README have no non-CodeAgent branding" "" "$BRAND_MATCHES"
+BRAND_SCAN_STATUS=$?
+assert_eq "runtime brand scan reports no matches" "1" "$BRAND_SCAN_STATUS"
+assert_eq "runtime brand scan has no output" "" "$BRAND_MATCHES"
 
 # --- Summary ---
 

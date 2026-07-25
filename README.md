@@ -35,9 +35,11 @@ The plugin registers these CodeAgent hooks:
 - `UserPromptSubmit`
 - `PostToolUse`
 
-Each hook maps CodeAgent event JSON to a Warp CLI-agent payload and sends it through OSC 777.
+On modern Warp clients with structured CLI-agent notification support, all seven CodeAgent hook events are mapped to CLI-agent payloads and sent through OSC 777.
 
 Structured payloads include the negotiated protocol version (`v`), `agent: "codeagent"`, session ID (`session_id`), working directory (`cwd`), project name (`project`), and event-specific fields.
+
+On legacy Warp clients, only `Stop` and `Notification` send plain-text OSC 777 notifications. `SessionStart` returns an activation `systemMessage`; `PermissionRequest`, `UserPromptSubmit`, `PostToolUse`, and `StopFailure` exit silently.
 
 ## Configuration
 
