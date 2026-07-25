@@ -6,9 +6,8 @@
 # and body should be a JSON string matching the cli-agent notification schema.
 #
 # Output behavior:
-#   - On old Claude Code: writes OSC 777 directly to /dev/tty (no stdout)
-#   - On new Claude Code (>= 2.1.141): prints {terminalSequence: ...} JSON to
-#     stdout so the caller can pass it through as hook output
+#   - Writes OSC 777 directly to the terminal device
+#   - CodeAgent hook stdout never carries a terminal sequence
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/should-use-structured.sh"
