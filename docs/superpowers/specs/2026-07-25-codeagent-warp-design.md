@@ -1,0 +1,154 @@
+# CodeAgent Warp 插件改造设计
+
+## 背景
+
+当前仓库源自 Claude Code 的 Warp 集成，使用 `.claude-plugin` 清单、
+`${CLAUDE_PLUGIN_ROOT}` 和 Claude Code 专用的 hook 输出能力。目标是将仓库改为
+仅支持 CodeAgent 的 Warp 插件，不再维持 Claude Code 兼容层，同时删除
+`oz-harness-support` 插件。
+
+CodeAgent 已支持 marketplace、plugin manifest、`hooks/hooks.json` 以及本插件使用的
+`SessionStart`、`Stop`、`StopFailure`、`Notification`、`PermissionRequest`、
+`UserPromptSubmit` 和 `PostToolUse` 事件。改造集中在插件身份、运行时变量、OSC 输出
+方式、文档和测试，不修改 CodeAgent 源码或 Warp 通信协议。
+
+## 目标
+
+- 仓库只发布 CodeAgent 的 `warp` 插件。
+- CodeAgent 能发现、校验、安装并执行全部 Warp hooks。
+- Warp 收到的结构化 payload 使用 `agent: "codeagent"`。
+- 保持任务完成、失败、等待输入、权限请求和会话状态通知能力。
+- 保持不支持结构化通知的旧版 Warp 的基础通知能力。
+- hook 在非 Warp 环境或终端设备不可用时安全降级，不影响 CodeAgent 会话。
+
+## 非目标
+
+- 不继续支持 Claude Code。
+- 不修改 CodeAgent 的插件加载器或 hook 协议。
+- 不修改 Warp 的 OSC 777 或 `warp://cli-agent` payload 协议版本。
+- 不扩展新的 Warp 通知类型。
+- 不保留 `oz-harness-support` 的任何功能或安装入口。
+
+## 仓库结构
+
+根 marketplace 从 `.claude-plugin/marketplace.json` 迁移到
+`.cac-plugin/marketplace.json`，marketplace 名称改为 `codeagent-code-warp`。清单只包含
+`warp`，删除 `oz-harness-support` 条目。
+
+插件 manifest 从 `plugins/warp/.claude-plugin/plugin.json` 迁移到
+`plugins/warp/.cac-plugin/plugin.json`。marketplace 和 plugin manifest 的版本同时提升为
+`3.0.0`，用于表达从 Claude Code 插件到 CodeAgent 专用插件的破坏性变化。
+
+`plugins/oz-harness-support` 整个目录删除。`plugins/warp` 保留现有 hooks、脚本和测试
+布局，避免与 CodeAgent 已支持的插件结构产生额外差异。
+
+## Hook 注册与运行时
+
+`plugins/warp/hooks/hooks.json` 保留现有七个事件和 matcher，但所有命令改用
+`${CODEAGENT3_PLUGIN_ROOT}`。CodeAgent 在执行插件 hook 前将该变量替换为插件安装目录，
+并在子进程环境中提供同名变量。
+
+SessionStart 不再探测 `claude --version`，也不再读写 `CLAUDE_ENV_FILE`。本插件不需要
+跨 hook 缓存 CodeAgent 版本，因此不会向 `CODEAGENT3_ENV_FILE` 写入无用状态。
+
+各事件继续从 CodeAgent 提供的 stdin JSON 读取以下字段：
+
+- 公共字段：`session_id`、`cwd`、`transcript_path`。
+- `SessionStart`：`source`。
+- `Stop`：`stop_hook_active`、`last_assistant_message`。
+- `StopFailure`：`error`、`last_assistant_message`。
+- `Notification`：`notification_type`、`message`。
+- `PermissionRequest`：`tool_name`、`tool_input`。
+- `UserPromptSubmit`：`prompt`。
+- `PostToolUse`：`tool_name`。
+
+## Payload 数据流
+
+1. CodeAgent 触发 hook 并将事件 JSON 写入脚本 stdin。
+2. 事件脚本提取字段并调用 `build-payload.sh`。
+3. `build-payload.sh` 生成统一公共字段：协议版本、`agent: "codeagent"`、事件、会话、
+   工作目录和项目名，再合并事件专属字段。
+4. `warp-notify.sh` 将 JSON 包装为 `warp://cli-agent` 的 OSC 777 通知。
+5. OSC 序列直接写入控制终端，不作为 hook stdout 返回。
+
+`Stop` 在 `stop_hook_active` 为 true 时直接退出，防止递归通知。响应文本优先使用
+CodeAgent 的 `last_assistant_message`；用户问题仍从 transcript 的最后一条文本型 user
+消息提取。若 `last_assistant_message` 缺失，则从 transcript 提取最后一条 assistant
+文本作为降级。通知中的问题和响应继续限制为 200 个字符。
+
+`StopFailure` 使用 `error` 作为错误类型，使用 `last_assistant_message` 作为用户可读错误
+信息，并从 transcript 提取最后一条用户问题。transcript 不可用时仍发送带错误类型和
+错误信息的通知。
+
+## OSC 输出与旧版 Warp
+
+CodeAgent 当前不接受 Claude Code 的 `terminalSequence` hook JSON 字段，因此删除
+Claude Code 版本比较和 `terminalSequence` stdout 降级。`emit-terminal-sequence.sh` 只负责
+将 OSC 写入终端设备；默认设备为 `/dev/tty`，测试通过 `WARP_TERMINAL_DEVICE` 指向临时
+文件。
+
+无法打开终端设备时，脚本返回成功且不写 stdout，避免 CodeAgent 将 OSC 当成 hook 文本
+或无效 JSON。Warp 未声明结构化协议、Warp 版本缺失或处于已知不兼容版本时，继续进入
+legacy 分支。legacy 通知标题和注释统一改为 CodeAgent，但不改变其纯文本 OSC 格式。
+
+## 错误处理
+
+- 非 Warp 环境中不发送通知并成功退出。
+- 缺少 `jq` 时，SessionStart 返回一次明确的 `systemMessage`；其他事件静默退出，避免
+  每个 hook 重复报错。
+- stdin JSON 缺少可选字段时使用空字符串、空对象或现有默认文案。
+- transcript 路径为空、文件不存在或内容无法解析时，不阻止通知和 CodeAgent 会话。
+- Warp 终端设备不可写时不输出无效 hook 响应，hook 仍以成功状态结束。
+- `tool_input` 无法解析时按空对象处理，避免生成无效结构化 payload。
+
+## 文档与安装
+
+README 的产品名称、功能说明、运行原理、要求、安装、卸载和版本说明全部改为
+CodeAgent。安装命令使用 CodeAgent CLI：
+
+```bash
+codeagentcli plugin marketplace add Aspartame-z/codeagent-code-warp
+codeagentcli plugin install warp@codeagent-code-warp
+```
+
+卸载命令使用 `codeagentcli plugin uninstall warp@codeagent-code-warp`。README 不再描述
+Claude Code 重启、`/reload-plugins` 或 Oz cloud agent。
+
+## 测试策略
+
+扩展 `plugins/warp/tests/test-hooks.sh`，覆盖以下行为：
+
+- 公共 payload 使用 `agent: "codeagent"`，事件字段与 CodeAgent hook 输入正确映射。
+- Warp 协议版本协商继续取插件和 Warp 声明版本的较小值。
+- `Stop` 使用 `last_assistant_message`，并在 transcript 缺失或不可解析时降级。
+- `stop_hook_active` 不产生重复通知。
+- 结构化与 legacy 路由符合 Warp 环境变量和版本判断。
+- OSC 完整写入测试终端设备，stdout 保持为空；设备不可写时仍成功退出。
+- 缺少 `jq` 和无效可选字段不会导致 hook 失败。
+
+增加仓库结构检查，验证：
+
+- 根目录和 `plugins/warp` 只使用 `.cac-plugin` 清单。
+- marketplace 名称为 `codeagent-code-warp` 且只包含 `warp`。
+- 所有 hook 命令使用 `${CODEAGENT3_PLUGIN_ROOT}`。
+- marketplace 与 plugin manifest 版本一致且均为 `3.0.0`。
+- 仓库不存在 `plugins/oz-harness-support`；运行时清单、脚本和 README 中不存在 Claude
+  Code 变量或产品文案。设计文档可保留迁移背景所需的历史名称。
+
+完成实现后运行：
+
+```bash
+bash plugins/warp/tests/test-hooks.sh
+codeagentcli plugin validate .
+```
+
+最后在 Warp 中以 CodeAgent 启动一次交互会话，手工验证 SessionStart、
+UserPromptSubmit、PermissionRequest 和 Stop 通知能够显示，且 payload 被识别为
+CodeAgent 会话。
+
+## 完成标准
+
+- 自动化测试和 CodeAgent plugin validate 全部通过。
+- CodeAgent 能从本 marketplace 安装并加载 `warp` 插件。
+- Warp 能收到 `agent: "codeagent"` 的结构化通知和旧版纯文本通知。
+- 仓库不再包含 Oz 插件或 Claude Code 专用清单、变量、脚本分支和用户文档。
