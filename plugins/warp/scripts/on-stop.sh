@@ -5,9 +5,8 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/should-use-structured.sh"
 
-# Legacy fallback for old Warp versions
+# Structured notifications require a Warp build that supports them.
 if ! should_use_structured; then
-    [ "$TERM_PROGRAM" = "WarpTerminal" ] && exec "$SCRIPT_DIR/legacy/on-stop.sh"
     exit 0
 fi
 
