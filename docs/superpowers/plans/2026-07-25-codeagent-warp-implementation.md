@@ -28,6 +28,56 @@
 - Delete `plugins/warp/.claude-plugin/`: remove the legacy plugin manifest.
 - Delete `plugins/oz-harness-support/`: remove the out-of-scope Oz plugin completely.
 
+### Task 0: Preserve Hook Paths under Git Bash on Windows
+
+**Files:**
+- Modify: `plugins/warp/scripts/build-payload.sh`
+
+- [ ] **Step 1: Record the existing failing baseline**
+
+Run with the same Git Bash runtime CodeAgent uses on Windows:
+
+```powershell
+& 'C:\Program Files\Git\bin\bash.exe' plugins/warp/tests/test-hooks.sh
+```
+
+Expected: FAIL with `cwd extracted` rewritten from `/Users/alice/my-project` to a path below `C:/Program Files/Git`, and `transcript_path present` rewritten from `/tmp/transcript.jsonl` to the Windows temporary directory. These existing assertions are the regression tests.
+
+- [ ] **Step 2: Prevent MSYS argument conversion at the jq process boundary**
+
+In `plugins/warp/scripts/build-payload.sh`, prefix only the final payload-building jq process:
+
+```bash
+    MSYS2_ARG_CONV_EXCL='*' jq -nc \
+        --argjson v "$protocol_version" \
+        --arg agent "claude" \
+        --arg event "$event" \
+        --arg session_id "$session_id" \
+        --arg cwd "$cwd" \
+        --arg project "$project" \
+        "$@" \
+        '{v:$v, agent:$agent, event:$event, session_id:$session_id, cwd:$cwd, project:$project} + $ARGS.named'
+```
+
+This environment assignment is ignored harmlessly on non-MSYS platforms and prevents Git Bash from rewriting CodeAgent-provided paths before `jq.exe` receives them.
+
+- [ ] **Step 3: Run the Windows Git Bash baseline again**
+
+Run:
+
+```powershell
+& 'C:\Program Files\Git\bin\bash.exe' plugins/warp/tests/test-hooks.sh
+```
+
+Expected: PASS with `57 passed, 0 failed`, including the original POSIX `cwd` and `transcript_path` values.
+
+- [ ] **Step 4: Commit the portability fix**
+
+```bash
+git add plugins/warp/scripts/build-payload.sh
+git commit -m "fix: 【AI】【Codex】保留 Hook POSIX 路径"
+```
+
 ### Task 1: Migrate Manifests and Remove Oz
 
 **Files:**
