@@ -1,5 +1,5 @@
 #!/bin/bash
-# Hook script for Claude Code PostToolUse event
+# Hook script for CodeAgent PostToolUse event
 # Sends a structured Warp notification after a tool call completes,
 # transitioning the session status from Blocked back to Running.
 

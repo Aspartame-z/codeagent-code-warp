@@ -1,5 +1,5 @@
 #!/bin/bash
-# Hook script for Claude Code SessionStart event
+# Hook script for CodeAgent SessionStart event
 # Shows welcome message and Warp detection status
 
 # Check if running in Warp terminal

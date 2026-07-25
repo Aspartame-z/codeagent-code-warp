@@ -1,8 +1,8 @@
 #!/bin/bash
-# Tests for the Warp Claude Code plugin hook scripts.
+# Tests for the Warp CodeAgent plugin hook scripts.
 #
 # Validates that each hook script produces correctly structured JSON payloads
-# by piping mock Claude Code hook input into the scripts and checking the output.
+# by piping mock CodeAgent hook input into the scripts and checking the output.
 #
 # Usage: ./tests/test-hooks.sh
 #
@@ -249,9 +249,9 @@ assert_json_field "tool_input.command present" "$PAYLOAD" ".tool_input.command" 
 echo ""
 echo "--- Idle prompt event ---"
 PAYLOAD=$(build_payload '{"session_id":"s1","cwd":"/tmp/proj","notification_type":"idle_prompt"}' "idle_prompt" \
-    --arg summary "Claude is waiting for your input")
+    --arg summary "CodeAgent is waiting for your input")
 assert_json_field "event is idle_prompt" "$PAYLOAD" ".event" "idle_prompt"
-assert_json_field "summary present" "$PAYLOAD" ".summary" "Claude is waiting for your input"
+assert_json_field "summary present" "$PAYLOAD" ".summary" "CodeAgent is waiting for your input"
 
 echo ""
 echo "--- JSON special characters in values ---"
@@ -753,12 +753,26 @@ LEGACY_STOP_INPUT=$(jq -nc --arg transcript_path "$TRANSCRIPT_FILE" \
 run_hook "on-stop.sh" "$LEGACY_STOP_INPUT"
 assert_hook_call_silent "legacy Stop"
 printf -v EXPECTED_LEGACY_STOP_OSC '\033]777;notify;%s;%s\007' \
-    "Claude Code" '"latest prompt" → transcript response'
+    "CodeAgent" '"latest prompt" → transcript response'
 assert_eq "legacy Stop writes exact legacy OSC" \
     "$EXPECTED_LEGACY_STOP_OSC" "$HOOK_OSC"
 
 cleanup_codeagent_stop_test_files
 trap - EXIT
+
+echo ""
+echo "=== CodeAgent-only branding ==="
+
+BRAND_MATCHES=$(
+    grep -R -n -i -E 'claude|oz-harness-support' \
+        "$REPO_ROOT/README.md" \
+        "$REPO_ROOT/.cac-plugin" \
+        "$PLUGIN_ROOT/.cac-plugin" \
+        "$PLUGIN_ROOT/hooks" \
+        "$PLUGIN_ROOT/scripts" \
+        2>/dev/null || true
+)
+assert_eq "runtime and README have no non-CodeAgent branding" "" "$BRAND_MATCHES"
 
 # --- Summary ---
 

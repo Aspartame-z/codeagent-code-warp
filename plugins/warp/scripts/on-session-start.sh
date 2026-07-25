@@ -1,5 +1,5 @@
 #!/bin/bash
-# Hook script for Claude Code SessionStart event
+# Hook script for CodeAgent SessionStart event
 # Shows welcome message, Warp detection status, and emits plugin version
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

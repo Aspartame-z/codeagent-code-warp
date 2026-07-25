@@ -1,6 +1,6 @@
 #!/bin/bash
-# Hook script for Claude Code Notification event (idle_prompt only)
-# Sends a structured Warp notification when Claude has been idle
+# Hook script for CodeAgent Notification event (idle_prompt only)
+# Sends a structured Warp notification when CodeAgent has been idle
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/jq-guard.sh"

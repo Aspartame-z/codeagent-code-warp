@@ -1,6 +1,6 @@
 #!/bin/bash
-# Hook script for Claude Code Notification event
-# Sends a Warp notification when Claude needs user input
+# Hook script for CodeAgent Notification event
+# Sends a Warp notification when CodeAgent needs user input
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -11,4 +11,4 @@ INPUT=$(cat)
 MSG=$(echo "$INPUT" | jq -r '.message // "Input needed"' 2>/dev/null)
 [ -z "$MSG" ] && MSG="Input needed"
 
-"$SCRIPT_DIR/warp-notify.sh" "Claude Code" "$MSG"
+"$SCRIPT_DIR/warp-notify.sh" "CodeAgent" "$MSG"
