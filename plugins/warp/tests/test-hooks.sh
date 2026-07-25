@@ -93,9 +93,11 @@ echo "=== CodeAgent plugin structure ==="
 
 MARKETPLACE_PATH="$REPO_ROOT/.cac-plugin/marketplace.json"
 PLUGIN_MANIFEST_PATH="$PLUGIN_ROOT/.cac-plugin/plugin.json"
+HOOKS_PATH="$PLUGIN_ROOT/hooks/hooks.json"
 
 assert_file_exists "CodeAgent marketplace exists" "$MARKETPLACE_PATH"
 assert_file_exists "CodeAgent plugin manifest exists" "$PLUGIN_MANIFEST_PATH"
+assert_file_exists "CodeAgent hooks config exists" "$HOOKS_PATH"
 assert_path_absent "Claude marketplace removed" "$REPO_ROOT/.claude-plugin"
 assert_path_absent "Claude plugin manifest removed" "$PLUGIN_ROOT/.claude-plugin"
 assert_path_absent "Oz plugin removed" "$REPO_ROOT/plugins/oz-harness-support"
@@ -116,13 +118,17 @@ if [ -f "$PLUGIN_MANIFEST_PATH" ]; then
     assert_json_field "plugin version is 3.0.0" "$(cat "$PLUGIN_MANIFEST_PATH")" ".version" "3.0.0"
 fi
 
+if [ -f "$HOOKS_PATH" ]; then
+    assert_json_field "hook commands use CodeAgent plugin root" "$(cat "$HOOKS_PATH")" '[.hooks[][] | .hooks[] | .command | startswith("${CODEAGENT3_PLUGIN_ROOT}/")] | all' "true"
+fi
+
 echo "=== build-payload.sh ==="
 
 echo ""
 echo "--- Common fields ---"
 PAYLOAD=$(build_payload '{"session_id":"sess-123","cwd":"/Users/alice/my-project"}' "stop")
 assert_json_field "v is 1" "$PAYLOAD" ".v" "1"
-assert_json_field "agent is claude" "$PAYLOAD" ".agent" "claude"
+assert_json_field "agent is codeagent" "$PAYLOAD" ".agent" "codeagent"
 assert_json_field "event is stop" "$PAYLOAD" ".event" "stop"
 assert_json_field "session_id extracted" "$PAYLOAD" ".session_id" "sess-123"
 assert_json_field "cwd extracted" "$PAYLOAD" ".cwd" "/Users/alice/my-project"

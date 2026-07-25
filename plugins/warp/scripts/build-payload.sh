@@ -48,7 +48,7 @@ build_payload() {
     # Extra args should be jq flag pairs like: --arg key "value" or --argjson key '{"a":1}'
     MSYS2_ARG_CONV_EXCL='*' jq -nc \
         --argjson v "$protocol_version" \
-        --arg agent "claude" \
+        --arg agent "codeagent" \
         --arg event "$event" \
         --arg session_id "$session_id" \
         --arg cwd "$cwd" \
