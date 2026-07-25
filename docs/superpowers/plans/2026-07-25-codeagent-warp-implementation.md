@@ -16,7 +16,7 @@
 - Create `plugins/warp/.cac-plugin/plugin.json`: CodeAgent-only Warp plugin manifest at version 3.0.0.
 - Create `plugins/warp/scripts/jq-guard.sh`: shared jq availability check and SessionStart warning.
 - Create `plugins/warp/scripts/transcript.sh`: shared extraction and truncation helpers for CodeAgent JSONL transcripts.
-- Modify `plugins/warp/hooks/hooks.json`: resolve and fully quote all hook scripts through `CODEAGENT3_PLUGIN_ROOT`.
+- Modify `plugins/warp/hooks/hooks.json`: fully quote all hook scripts and let the shell expand `CODEAGENT3_PLUGIN_ROOT` from the hook environment.
 - Modify `plugins/warp/scripts/build-payload.sh`: identify payloads as CodeAgent.
 - Modify `plugins/warp/scripts/emit-terminal-sequence.sh`: keep the test-device override and resolve detached ancestor terminals on each platform.
 - Create `plugins/warp/scripts/write-windows-terminal-sequence.ps1`: attach to an ancestor Windows console and write raw OSC bytes.
@@ -24,6 +24,7 @@
 - Modify all `plugins/warp/scripts/on-*.sh`: apply jq guards and CodeAgent input semantics.
 - Modify `plugins/warp/scripts/legacy/*.sh`: use CodeAgent wording, transcript helpers, and the shared terminal emitter.
 - Modify `plugins/warp/tests/test-hooks.sh`: test repository structure, payloads, tty output, guards, transcript extraction, and routing.
+- Create `plugins/warp/tests/test-windows-terminal-sequence.ps1`: inject partial native writes and verify frame retry behavior.
 - Modify `README.md`: CodeAgent-only installation, operation, requirements, and uninstall instructions.
 - Delete `.claude-plugin/`: remove the legacy marketplace manifest.
 - Delete `plugins/warp/.claude-plugin/`: remove the legacy plugin manifest.
@@ -264,7 +265,7 @@ if [ -f "$HOOKS_PATH" ]; then
     assert_json_field \
         "all hooks use CodeAgent plugin root" \
         "$(cat "$HOOKS_PATH")" \
-        '[.hooks[][] | .hooks[] | .command | startswith("${CODEAGENT3_PLUGIN_ROOT}/")] | all' \
+        '[.hooks[][] | .hooks[] | .command | startswith("\"$CODEAGENT3_PLUGIN_ROOT/scripts/")] | all' \
         "true"
 fi
 ```
@@ -300,7 +301,7 @@ In `plugins/warp/scripts/build-payload.sh`, change the common jq arguments to:
 In `plugins/warp/hooks/hooks.json`, preserve event names and matchers and replace every command prefix so each command follows this exact form:
 
 ```json
-"command": "\"${CODEAGENT3_PLUGIN_ROOT}/scripts/on-session-start.sh\""
+"command": "\"$CODEAGENT3_PLUGIN_ROOT/scripts/on-session-start.sh\""
 ```
 
 Use the corresponding existing script name for each event: `on-stop.sh`, `on-notification.sh`, `on-permission-request.sh`, `on-prompt-submit.sh`, `on-post-tool-use.sh`, and `on-stop-failure.sh`.
@@ -393,7 +394,7 @@ Expected: PASS and no JSON appears on stdout from `emit_terminal_sequence`.
 - [ ] **Step 6: Commit the OSC change**
 
 ```bash
-git add plugins/warp/scripts/emit-terminal-sequence.sh plugins/warp/scripts/warp-notify.sh plugins/warp/scripts/legacy/warp-notify.sh plugins/warp/tests/test-hooks.sh
+git add plugins/warp/scripts/emit-terminal-sequence.sh plugins/warp/scripts/write-windows-terminal-sequence.ps1 plugins/warp/scripts/warp-notify.sh plugins/warp/scripts/legacy/warp-notify.sh plugins/warp/tests/test-hooks.sh
 git commit -m "fix: 【AI】【Codex】使用终端设备发送 Warp OSC"
 ```
 
@@ -933,6 +934,7 @@ Expected: the verified commit exists locally and the branch is not pushed. Do no
 
 **Files:**
 - Modify: `plugins/warp/tests/test-hooks.sh`
+- Create: `plugins/warp/tests/test-windows-terminal-sequence.ps1`
 - Modify: `plugins/warp/hooks/hooks.json`
 - Modify: `plugins/warp/scripts/emit-terminal-sequence.sh`
 - Create: `plugins/warp/scripts/write-windows-terminal-sequence.ps1`
@@ -952,3 +954,11 @@ Final review established that detached CodeAgent hooks cannot rely on a controll
 - [x] Copy the plugin to a repository-local path containing spaces and verify real SessionStart, UserPromptSubmit, and Stop hook traces through `--plugin-dir`; all three returned success and the 366-byte override output had valid OSC framing.
 - [x] Run the formal emitter without `WARP_TERMINAL_DEVICE`; SessionStart, UserPromptSubmit, and Stop each returned success with no hook errors.
 - [x] Commit without pushing, using `fix: 【AI】【Codex】适配 CodeAgent detached Hook 终端`.
+- [x] Add RED regressions for shell-metacharacter plugin roots, Toolhelp/cache contracts, and gated Windows runtime behavior: the ordinary suite reported `211 passed, 12 failed`; the gated suite reported `215 passed, 17 failed`.
+- [x] Change all seven commands to expand `$CODEAGENT3_PLUGIN_ROOT` from the hook environment after shell parsing, so spaces, `$()`, and backticks remain literal path characters.
+- [x] Replace per-ancestor CIM queries with one Toolhelp32 process snapshot. Keep native compilation in-process after confirming that Application Control rejects a generated DLL in the user-writable plugin data directory; do not bypass that control with byte-loaded executable caches.
+- [x] Add RED regressions for asynchronous transport hooks and partial Windows writes: the suite reported `222 passed, 4 failed`.
+- [x] Mark `Notification`, `PermissionRequest`, `UserPromptSubmit`, and `PostToolUse` asynchronous. Keep `SessionStart` synchronous for `systemMessage`, and keep `Stop`/`StopFailure` synchronous for final delivery.
+- [x] Continue partial writes on the same console handle and never retry the full frame against another ancestor after any bytes were emitted.
+- [x] Run the gated suite after remediation: `246 passed, 0 failed`; five independent production helper runs completed in 304/293/290/299/296 ms, with a median below 700 ms and every run below 2500 ms.
+- [x] Run a real CodeAgent session from a plugin directory containing spaces and poll `WARP_TERMINAL_DEVICE`: capture `session_start`, `prompt_submit`, `tool_complete`, and `stop`; confirm `UserPromptSubmit` and `PostToolUse:Read` are backgrounded and both finish with exit code 0.

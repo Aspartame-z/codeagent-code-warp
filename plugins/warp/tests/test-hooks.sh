@@ -6,9 +6,8 @@
 #
 # Usage: ./tests/test-hooks.sh
 #
-# Since the hook scripts write OSC sequences to /dev/tty (not stdout),
-# we test build-payload.sh directly — it's the shared JSON construction logic
-# that all hook scripts use.
+# Hook scripts write OSC sequences outside stdout. Tests use an explicit terminal
+# device override for payload checks and exercise the shared helpers directly.
 
 set -uo pipefail
 
@@ -145,6 +144,21 @@ assert_file_not_contains() {
     fi
 }
 
+assert_int_less_than() {
+    local test_name="$1"
+    local upper_bound="$2"
+    local actual="$3"
+    if [[ "$actual" =~ ^[0-9]+$ ]] && [ "$actual" -lt "$upper_bound" ]; then
+        echo "  ✓ $test_name"
+        PASSED=$((PASSED + 1))
+    else
+        echo "  ✗ $test_name"
+        echo "    expected: integer below $upper_bound"
+        echo "    actual:   $actual"
+        FAILED=$((FAILED + 1))
+    fi
+}
+
 # --- Tests ---
 
 echo "=== CodeAgent plugin structure ==="
@@ -178,7 +192,7 @@ fi
 
 if [ -f "$HOOKS_PATH" ]; then
     assert_json_field "hooks define exactly seven commands" "$(cat "$HOOKS_PATH")" '[.hooks[][] | .hooks[] | .command] | length' "7"
-    EXPECTED_HOOK_ROUTES='Notification:idle_prompt:"${CODEAGENT3_PLUGIN_ROOT}/scripts/on-notification.sh"|PermissionRequest::"${CODEAGENT3_PLUGIN_ROOT}/scripts/on-permission-request.sh"|PostToolUse::"${CODEAGENT3_PLUGIN_ROOT}/scripts/on-post-tool-use.sh"|SessionStart:startup|resume:"${CODEAGENT3_PLUGIN_ROOT}/scripts/on-session-start.sh"|Stop::"${CODEAGENT3_PLUGIN_ROOT}/scripts/on-stop.sh"|StopFailure::"${CODEAGENT3_PLUGIN_ROOT}/scripts/on-stop-failure.sh"|UserPromptSubmit::"${CODEAGENT3_PLUGIN_ROOT}/scripts/on-prompt-submit.sh"'
+    EXPECTED_HOOK_ROUTES='Notification:idle_prompt:"$CODEAGENT3_PLUGIN_ROOT/scripts/on-notification.sh"|PermissionRequest::"$CODEAGENT3_PLUGIN_ROOT/scripts/on-permission-request.sh"|PostToolUse::"$CODEAGENT3_PLUGIN_ROOT/scripts/on-post-tool-use.sh"|SessionStart:startup|resume:"$CODEAGENT3_PLUGIN_ROOT/scripts/on-session-start.sh"|Stop::"$CODEAGENT3_PLUGIN_ROOT/scripts/on-stop.sh"|StopFailure::"$CODEAGENT3_PLUGIN_ROOT/scripts/on-stop-failure.sh"|UserPromptSubmit::"$CODEAGENT3_PLUGIN_ROOT/scripts/on-prompt-submit.sh"'
     ACTUAL_HOOK_ROUTES=$(jq -r '
         [.hooks | to_entries[]
             | .key as $event
@@ -191,6 +205,55 @@ if [ -f "$HOOKS_PATH" ]; then
     ' "$HOOKS_PATH" 2>/dev/null)
     assert_eq "hook routes and quoted commands stay exact" \
         "$EXPECTED_HOOK_ROUTES" "$ACTUAL_HOOK_ROUTES"
+
+    ASYNC_HOOK_EVENTS=$(jq -r '
+        [.hooks | to_entries[]
+            | select([.value[] | .hooks[] | .async == true] | any)
+            | .key]
+        | sort
+        | join("|")
+    ' "$HOOKS_PATH" 2>/dev/null)
+    assert_eq "transport-only high-frequency hooks run asynchronously" \
+        "Notification|PermissionRequest|PostToolUse|UserPromptSubmit" \
+        "$ASYNC_HOOK_EVENTS"
+    assert_json_field "exactly four hook commands run asynchronously" \
+        "$(cat "$HOOKS_PATH")" \
+        '[.hooks[][] | .hooks[] | select(.async == true)] | length' "4"
+
+    HOOK_COMMAND_TEST_DIR=$(mktemp -d)
+    DANGEROUS_PLUGIN_ROOT="$HOOK_COMMAND_TEST_DIR/plugin root \$(touch task8-dollar-injection-marker) \`touch task8-backtick-injection-marker\`"
+    HOOK_COMMAND_EXECUTIONS="$HOOK_COMMAND_TEST_DIR/executions"
+    mkdir -p "$DANGEROUS_PLUGIN_ROOT/scripts"
+    : > "$HOOK_COMMAND_EXECUTIONS"
+    for HOOK_SCRIPT in on-notification.sh on-permission-request.sh \
+        on-post-tool-use.sh on-prompt-submit.sh on-session-start.sh \
+        on-stop-failure.sh on-stop.sh; do
+        printf '%s\n' \
+            '#!/bin/bash' \
+            'printf '\''%s\n'\'' "${0##*/}" >> "$HOOK_COMMAND_EXECUTIONS"' \
+            > "$DANGEROUS_PLUGIN_ROOT/scripts/$HOOK_SCRIPT"
+        chmod +x "$DANGEROUS_PLUGIN_ROOT/scripts/$HOOK_SCRIPT"
+    done
+
+    while IFS= read -r HOOK_COMMAND; do
+        RENDERED_HOOK_COMMAND=${HOOK_COMMAND//'${CODEAGENT3_PLUGIN_ROOT}'/$DANGEROUS_PLUGIN_ROOT}
+        (
+            cd "$HOOK_COMMAND_TEST_DIR" || exit 1
+            CODEAGENT3_PLUGIN_ROOT="$DANGEROUS_PLUGIN_ROOT" \
+                HOOK_COMMAND_EXECUTIONS="$HOOK_COMMAND_EXECUTIONS" \
+                bash -c "$RENDERED_HOOK_COMMAND" >/dev/null 2>&1
+        )
+    done < <(jq -r '.hooks[][] | .hooks[] | .command' "$HOOKS_PATH")
+
+    EXPECTED_HOOK_EXECUTIONS='on-notification.sh|on-permission-request.sh|on-post-tool-use.sh|on-prompt-submit.sh|on-session-start.sh|on-stop-failure.sh|on-stop.sh'
+    ACTUAL_HOOK_EXECUTIONS=$(sort "$HOOK_COMMAND_EXECUTIONS" | paste -sd '|' -)
+    assert_eq "shell-late hook roots safely execute all seven scripts" \
+        "$EXPECTED_HOOK_EXECUTIONS" "$ACTUAL_HOOK_EXECUTIONS"
+    assert_path_absent "hook root does not execute dollar command substitution" \
+        "$HOOK_COMMAND_TEST_DIR/task8-dollar-injection-marker"
+    assert_path_absent "hook root does not execute backtick command substitution" \
+        "$HOOK_COMMAND_TEST_DIR/task8-backtick-injection-marker"
+    rm -rf "$HOOK_COMMAND_TEST_DIR"
 fi
 
 echo ""
@@ -385,6 +448,24 @@ assert_file_contains "Windows helper exports its native type" \
     "$WINDOWS_TERMINAL_HELPER" 'public static class WarpConsoleNativeMethods'
 assert_file_contains "Windows helper exposes AttachConsole" \
     "$WINDOWS_TERMINAL_HELPER" 'public static extern bool AttachConsole'
+assert_file_contains "Windows helper snapshots the process table once" \
+    "$WINDOWS_TERMINAL_HELPER" 'CreateToolhelp32Snapshot'
+assert_file_contains "Windows helper starts Toolhelp process enumeration" \
+    "$WINDOWS_TERMINAL_HELPER" 'Process32FirstW'
+assert_file_contains "Windows helper continues Toolhelp process enumeration" \
+    "$WINDOWS_TERMINAL_HELPER" 'Process32NextW'
+assert_file_not_contains "Windows helper avoids per-ancestor CIM queries" \
+    "$WINDOWS_TERMINAL_HELPER" 'Get-CimInstance'
+assert_file_contains "Windows helper retries partial writes on the same handle" \
+    "$WINDOWS_TERMINAL_HELPER" 'WriteAllBytes'
+assert_file_contains "Windows helper does not retry an ancestor after partial output" \
+    "$WINDOWS_TERMINAL_HELPER" 'if (wroteAnyBytes)'
+assert_file_not_contains "Windows helper does not persist native assemblies" \
+    "$WINDOWS_TERMINAL_HELPER" '-OutputAssembly'
+assert_file_not_contains "Windows helper does not bypass assembly path controls" \
+    "$WINDOWS_TERMINAL_HELPER" '[Reflection.Assembly]::Load'
+assert_file_not_contains "Windows emitter does not manage executable caches" \
+    "$SCRIPT_DIR/../scripts/emit-terminal-sequence.sh" 'CODEAGENT3_PLUGIN_DATA'
 assert_file_contains "legacy writer sources the shared emitter" \
     "$LEGACY_NOTIFY_SCRIPT" 'source "$SCRIPT_DIR/../emit-terminal-sequence.sh"'
 assert_file_contains "legacy writer calls the shared emitter" \
@@ -399,6 +480,56 @@ if command -v powershell.exe >/dev/null 2>&1 && [ -f "$WINDOWS_TERMINAL_HELPER" 
         '$errors = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:WARP_PS_HELPER_PATH, [ref]$null, [ref]$errors); if ($errors.Count -ne 0) { exit 1 }' \
         >/dev/null 2>&1
     assert_eq "Windows terminal helper parses with Windows PowerShell" "0" "$?"
+fi
+
+if [ "${WARP_RUN_WINDOWS_TERMINAL_TESTS:-0}" = 1 ] && \
+    command -v powershell.exe >/dev/null 2>&1 && \
+    command -v cygpath >/dev/null 2>&1 && \
+    [ -f "$WINDOWS_TERMINAL_HELPER" ]; then
+    WINDOWS_PARTIAL_WRITE_TEST="$SCRIPT_DIR/../tests/test-windows-terminal-sequence.ps1"
+    WINDOWS_PARTIAL_WRITE_TEST_NATIVE=$(cygpath -w "$WINDOWS_PARTIAL_WRITE_TEST")
+    WINDOWS_HELPER_STDOUT=$(mktemp)
+    WINDOWS_HELPER_STDERR=$(mktemp)
+    WINDOWS_SEQUENCE_BASE64=$(printf '\033[0m' | base64 | tr -d '\r\n')
+
+    MSYS2_ARG_CONV_EXCL='*' powershell.exe \
+        -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+        -File "$WINDOWS_PARTIAL_WRITE_TEST_NATIVE" \
+        -HelperPath "$WINDOWS_TERMINAL_HELPER_NATIVE" \
+        > "$WINDOWS_HELPER_STDOUT" 2> "$WINDOWS_HELPER_STDERR"
+    assert_eq "Windows partial-write regression exits 0" "0" "$?"
+    assert_file_empty "Windows partial-write regression keeps stdout empty" "$WINDOWS_HELPER_STDOUT"
+    assert_file_empty "Windows partial-write regression keeps stderr empty" "$WINDOWS_HELPER_STDERR"
+
+    WINDOWS_RUN_TIMES=()
+    WINDOWS_MAX_MS=0
+    for WINDOWS_RUN in 1 2 3 4 5; do
+        : > "$WINDOWS_HELPER_STDOUT"
+        : > "$WINDOWS_HELPER_STDERR"
+        WINDOWS_RUN_START=$(date +%s%3N)
+        MSYS2_ARG_CONV_EXCL='*' powershell.exe \
+            -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+            -File "$WINDOWS_TERMINAL_HELPER_NATIVE" \
+            -SequenceBase64 "$WINDOWS_SEQUENCE_BASE64" \
+            > "$WINDOWS_HELPER_STDOUT" 2> "$WINDOWS_HELPER_STDERR"
+        WINDOWS_RUN_STATUS=$?
+        WINDOWS_RUN_MS=$(( $(date +%s%3N) - WINDOWS_RUN_START ))
+        WINDOWS_RUN_TIMES+=("$WINDOWS_RUN_MS")
+        [ "$WINDOWS_RUN_MS" -gt "$WINDOWS_MAX_MS" ] && WINDOWS_MAX_MS="$WINDOWS_RUN_MS"
+        assert_eq "Windows terminal helper run $WINDOWS_RUN exits 0" \
+            "0" "$WINDOWS_RUN_STATUS"
+        assert_file_empty "Windows terminal helper run $WINDOWS_RUN keeps stdout empty" \
+            "$WINDOWS_HELPER_STDOUT"
+        assert_file_empty "Windows terminal helper run $WINDOWS_RUN keeps stderr empty" \
+            "$WINDOWS_HELPER_STDERR"
+    done
+    WINDOWS_MEDIAN_MS=$(printf '%s\n' "${WINDOWS_RUN_TIMES[@]}" | sort -n | sed -n '3p')
+    assert_int_less_than "Windows terminal helper median finishes below 700 ms" \
+        "700" "$WINDOWS_MEDIAN_MS"
+    assert_int_less_than "every Windows terminal helper run finishes below 2500 ms" \
+        "2500" "$WINDOWS_MAX_MS"
+
+    rm -f "$WINDOWS_HELPER_STDOUT" "$WINDOWS_HELPER_STDERR"
 fi
 
 if declare -F resolve_ancestor_terminal_device >/dev/null 2>&1; then
@@ -496,7 +627,7 @@ trap - EXIT
 
 # --- Routing tests ---
 # These test the hook scripts as subprocesses to verify routing behavior.
-# We override /dev/tty writes since they'd fail in CI.
+# We override terminal-device writes so routing tests stay deterministic in CI.
 
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../scripts" && pwd)"
 

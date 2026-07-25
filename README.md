@@ -38,6 +38,8 @@ The plugin registers these CodeAgent hooks:
 
 On modern Warp clients with structured CLI-agent notification support, all seven CodeAgent hook events are mapped to CLI-agent payloads and sent through OSC 777.
 
+Transport-only `Notification`, `PermissionRequest`, `UserPromptSubmit`, and `PostToolUse` hooks run in the background. `SessionStart`, `Stop`, and `StopFailure` remain synchronous because they return session output or guarantee final notification delivery.
+
 CodeAgent runs hooks as detached processes. On macOS and Linux, the plugin walks the hook's ancestor process chain to find the nearest terminal device. On Windows, its Windows PowerShell helper follows the real parent-process chain, attaches to the nearest available ancestor console, and writes the same raw OSC bytes. This transport stays silent and never uses hook stdout.
 
 Structured payloads include the negotiated protocol version (`v`), `agent: "codeagent"`, session ID (`session_id`), working directory (`cwd`), project name (`project`), and event-specific fields.

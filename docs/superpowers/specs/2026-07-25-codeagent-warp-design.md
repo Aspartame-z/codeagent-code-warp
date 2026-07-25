@@ -44,13 +44,19 @@ CodeAgent 已支持 marketplace、plugin manifest、`hooks/hooks.json` 以及本
 
 ## Hook 注册与运行时
 
-`plugins/warp/hooks/hooks.json` 保留现有七个事件和 matcher，但所有命令改用
-`${CODEAGENT3_PLUGIN_ROOT}`。CodeAgent 在执行插件 hook 前将该变量替换为插件安装目录，
-并在子进程环境中提供同名变量。命令需要用完整双引号包住替换后的脚本路径，确保插件
-安装目录包含空格时仍作为单个 shell 命令路径解析。
+`plugins/warp/hooks/hooks.json` 保留现有七个事件和 matcher，但所有命令都通过
+`"$CODEAGENT3_PLUGIN_ROOT/scripts/..."` 引用脚本。CodeAgent 在 hook 子进程环境中提供该
+变量，shell 在解析命令后再展开变量值，因此含空格、`$()` 或反引号字面量的插件目录既
+保持为单个路径，也不会被当作新的 shell 语法执行。
 
 SessionStart 不再探测 `claude --version`，也不再读写 `CLAUDE_ENV_FILE`。本插件不需要
 跨 hook 缓存 CodeAgent 版本，因此不会向 `CODEAGENT3_ENV_FILE` 写入无用状态。
+
+`Notification`、`PermissionRequest`、`UserPromptSubmit` 和 `PostToolUse` 只负责发送通知，
+在 `hooks.json` 中设置 `async: true`，避免 Windows helper 延迟阻塞 CodeAgent 主流程。
+CodeAgent 会先完整写入 stdin，再让同一个 hook shell/子进程在后台继续运行，因此异步事件
+仍能读取完整 payload。`SessionStart` 保持同步以返回 `systemMessage`；`Stop` 和
+`StopFailure` 保持同步，确保会话结束前完成最终通知交付。
 
 各事件继续从 CodeAgent 提供的 stdin JSON 读取以下字段：
 
@@ -91,10 +97,13 @@ hook，Unix 子进程没有 controlling terminal，Windows 子进程也不继承
 显式设置 `WARP_TERMINAL_DEVICE` 时，emitter 直接向该路径精确写入原始字节，用于测试和
 受控覆盖。未设置时，macOS/Linux 从 hook PID 开始沿真实父 PID 链最多检查 12 层，选择
 第一个通过安全格式校验的 TTY 并写入 `/dev/<tty>`。Windows Git Bash 将 OSC 的原始
-UTF-8 字节编码为 base64，调用内置 Windows PowerShell helper；helper 通过
-`Get-CimInstance Win32_Process` 建立父 PID 链，从最近父进程开始逐一 attach console，
-通过 `CONOUT$` 写入且仅在全部字节成功写入后返回成功。所有路径都保持 stdout/stderr
-静默并采用 best-effort 降级。
+UTF-8 字节编码为 base64，调用内置 Windows PowerShell helper。helper 在当前进程内编译
+Win32 native methods，通过单次 `CreateToolhelp32Snapshot` 建立父 PID 映射，从最近父进程
+开始逐一 attach console，通过 `CONOUT$` 写入且仅在全部字节成功写入后返回成功。helper
+不把可执行 assembly 写入用户目录，也不绕过 Windows Application Control 的路径加载策略；
+所有路径都保持 stdout/stderr 静默并采用 best-effort 降级。若 `WriteFile` 只写入部分字节，
+helper 会在同一个 console handle 上续写剩余字节；一旦已输出部分 frame 后发生失败，不会
+再向其他祖先 console 重发完整 frame，以免产生损坏或重复的 OSC 序列。
 
 无法打开终端设备时，脚本返回成功且不写 stdout，避免 CodeAgent 将 OSC 当成 hook 文本
 或无效 JSON。Warp 未声明结构化协议、Warp 版本缺失或处于已知不兼容版本时，继续进入
@@ -134,16 +143,21 @@ Claude Code 重启、`/reload-plugins` 或 Oz cloud agent。
 - 结构化与 legacy 路由符合 Warp 环境变量和版本判断。
 - OSC 完整写入测试终端设备，stdout 保持为空；设备不可写时仍成功退出。
 - detached Unix hook 能从模拟父 PID 链解析最近的安全 TTY，并拒绝循环和非法设备名。
-- Windows helper 通过 Windows PowerShell 5.1 parser，且真实 detached CodeAgent 会话能
-  通过祖先 console 发送 OSC。
-- 插件目录包含空格时，七个带完整双引号的 hook 命令仍能成功执行。
+- Windows helper 通过 Windows PowerShell 5.1 parser；可注入回归覆盖同一句柄的部分写入
+  续传，以及部分输出失败后不向其他祖先重发。gated runtime 测试执行五次独立 native
+  compile 和祖先 console 写入，要求中位数低于 700 ms、每次低于 2500 ms，并逐次验证
+  exit code 为 0 且 stdout/stderr 为空；真实 detached CodeAgent 会话也能发送 OSC。
+- 插件目录包含空格、`$()` 和反引号字面量时，七个 hook 命令仍能成功执行且不会触发
+  二次 shell 解析。
+- 四个仅传输通知的高频 hook 标记为异步；需要返回 `systemMessage` 或保证最终交付的
+  `SessionStart`、`Stop` 和 `StopFailure` 保持同步。
 - 缺少 `jq` 和无效可选字段不会导致 hook 失败。
 
 增加仓库结构检查，验证：
 
 - 根目录和 `plugins/warp` 只使用 `.cac-plugin` 清单。
 - marketplace 名称为 `codeagent-code-warp` 且只包含 `warp`。
-- 所有 hook 命令使用 `${CODEAGENT3_PLUGIN_ROOT}`。
+- 所有 hook 命令使用 shell 延迟展开的 `$CODEAGENT3_PLUGIN_ROOT`。
 - marketplace 与 plugin manifest 版本一致且均为 `3.0.0`。
 - 仓库不存在 `plugins/oz-harness-support`；运行时清单、脚本和 README 中不存在 Claude
   Code 变量或产品文案。设计文档可保留迁移背景所需的历史名称。
@@ -178,3 +192,17 @@ GREEN。真实 attach 随后发现 P/Invoke 类型可见性问题，补充测试
 根 validator、18 个 shell 语法和 Windows PowerShell parser 均通过；含空格插件目录与
 无 override 的真实 CodeAgent 会话三个事件均成功。内置 Windows PowerShell helper 的
 生产等价测量为 1357 ms，exit code 为 0 且 stderr 为空。
+
+Task 8 质量复审进一步确认同步 Windows helper 的 1357 ms 会累积到每个高频
+`PostToolUse`，并发现双引号无法保护 CodeAgent 预替换路径中的 shell 元字符。补充回归
+测试先得到普通 suite `211 passed, 12 failed`、Windows gated suite
+`215 passed, 17 failed` 的预期 RED。七个命令随后改为 shell 延迟展开环境变量；Windows
+实现改用单次 Toolhelp32 快照。缓存实验确认 Application Control 会阻止从用户可写目录
+加载生成的 DLL；为避免绕过该策略，最终实现只在进程内编译 native methods，不持久化
+assembly。后续回归以 `222 passed, 4 failed` 验证异步配置和部分写入测试会先失败，再实现
+四个异步 hook、同一句柄续写以及部分输出后的禁止重试。最终 gated suite 为
+`246 passed, 0 failed`；五次独立生产 helper 测量为 304/293/290/299/296 ms，中位数低于
+700 ms，且每次均低于 2500 ms 自动门槛。真实 CodeAgent 从含空格的插件目录加载后，
+轮询 `WARP_TERMINAL_DEVICE` 依次捕获 `session_start`、`prompt_submit`、`tool_complete` 和
+`stop` frame；debug 日志确认 `UserPromptSubmit` 与 `PostToolUse:Read` 均注册为后台 hook，
+两者最终 exit code 均为 0。
