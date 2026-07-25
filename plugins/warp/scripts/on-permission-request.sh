@@ -3,6 +3,9 @@
 # Sends a structured Warp notification when Claude needs permission to run a tool
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/jq-guard.sh"
+has_jq || exit 0
+
 source "$SCRIPT_DIR/should-use-structured.sh"
 
 # No legacy equivalent for this hook

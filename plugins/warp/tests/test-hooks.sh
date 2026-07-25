@@ -115,6 +115,21 @@ assert_files_equal() {
     fi
 }
 
+assert_file_contains() {
+    local test_name="$1"
+    local path="$2"
+    local expected="$3"
+    if grep -Fq -- "$expected" "$path"; then
+        echo "  ✓ $test_name"
+        PASSED=$((PASSED + 1))
+    else
+        echo "  ✗ $test_name"
+        echo "    missing text: $expected"
+        echo "    file: $path"
+        FAILED=$((FAILED + 1))
+    fi
+}
+
 # --- Tests ---
 
 echo "=== CodeAgent plugin structure ==="
@@ -150,6 +165,36 @@ if [ -f "$HOOKS_PATH" ]; then
     assert_json_field "hooks define exactly seven commands" "$(cat "$HOOKS_PATH")" '[.hooks[][] | .hooks[] | .command] | length' "7"
     assert_json_field "hook commands use CodeAgent plugin root" "$(cat "$HOOKS_PATH")" '[.hooks[][] | .hooks[] | .command | startswith("${CODEAGENT3_PLUGIN_ROOT}/")] | all' "true"
 fi
+
+echo ""
+echo "=== jq guard ==="
+
+source "$SCRIPT_DIR/jq-guard.sh"
+
+has_jq
+assert_eq "has_jq succeeds with jq on PATH" "0" "$?"
+
+ORIGINAL_PATH="$PATH"
+PATH=/definitely-missing
+has_jq
+assert_eq "has_jq fails without jq on PATH" "1" "$?"
+PATH="$ORIGINAL_PATH"
+
+MISSING_JQ_MESSAGE=$(missing_jq_system_message 2>/dev/null)
+assert_json_field "missing jq system message" "$MISSING_JQ_MESSAGE" ".systemMessage" \
+    "Warp notifications for CodeAgent require jq. Install jq with your system package manager."
+
+assert_file_contains "SessionStart reads the CodeAgent plugin manifest" \
+    "$SCRIPT_DIR/on-session-start.sh" "../.cac-plugin/plugin.json"
+
+for HOOK in on-session-start.sh on-stop.sh on-stop-failure.sh \
+    on-notification.sh on-permission-request.sh on-prompt-submit.sh \
+    on-post-tool-use.sh; do
+    assert_file_contains "$HOOK sources jq guard" \
+        "$SCRIPT_DIR/$HOOK" "jq-guard.sh"
+    assert_file_contains "$HOOK checks jq availability" \
+        "$SCRIPT_DIR/$HOOK" "has_jq"
+done
 
 echo "=== build-payload.sh ==="
 
@@ -394,6 +439,76 @@ for HOOK in on-permission-request.sh on-prompt-submit.sh on-post-tool-use.sh; do
     echo '{}' | bash "$HOOK_DIR/$HOOK" 2>/dev/null
     assert_eq "$HOOK exits 0 without protocol version" "0" "$?"
 done
+
+echo ""
+echo "--- Hooks without jq ---"
+
+BASH_BIN=$(command -v bash)
+NO_JQ_PATH=$(mktemp -d)
+NO_JQ_STDOUT=$(mktemp)
+NO_JQ_STDERR=$(mktemp)
+NO_JQ_TTY=$(mktemp)
+NO_JQ_INPUT=$(mktemp)
+printf '%s\n' \
+    '#!/bin/bash' \
+    'path=$1' \
+    'printf '\''%s\n'\'' "${path%/*}"' \
+    > "$NO_JQ_PATH/dirname"
+chmod +x "$NO_JQ_PATH/dirname"
+printf '%s\n' '{"sentinel":"not-consumed"}' > "$NO_JQ_INPUT"
+
+cleanup_no_jq_test_files() {
+    rm -f "$NO_JQ_STDOUT" "$NO_JQ_STDERR" "$NO_JQ_TTY" "$NO_JQ_INPUT" \
+        "$NO_JQ_PATH/dirname"
+    rmdir "$NO_JQ_PATH"
+}
+trap cleanup_no_jq_test_files EXIT
+
+exec 9< "$NO_JQ_INPUT"
+PATH="$NO_JQ_PATH" \
+    WARP_CLI_AGENT_PROTOCOL_VERSION=1 \
+    WARP_CLIENT_VERSION="v0.2026.04.01.08.00.stable_00" \
+    WARP_TERMINAL_DEVICE="$NO_JQ_TTY" \
+    "$BASH_BIN" "$HOOK_DIR/on-session-start.sh" <&9 \
+    > "$NO_JQ_STDOUT" 2> "$NO_JQ_STDERR"
+STATUS=$?
+IFS= read -r REMAINING_INPUT <&9
+exec 9<&-
+SESSION_OUTPUT=$(< "$NO_JQ_STDOUT")
+assert_eq "SessionStart without jq exits 0" "0" "$STATUS"
+assert_eq "SessionStart without jq emits only the install message" \
+    '{"systemMessage":"Warp notifications for CodeAgent require jq. Install jq with your system package manager."}' \
+    "$SESSION_OUTPUT"
+assert_file_empty "SessionStart without jq keeps stderr empty" "$NO_JQ_STDERR"
+assert_file_empty "SessionStart without jq does not write the terminal" "$NO_JQ_TTY"
+assert_eq "SessionStart without jq leaves stdin unread" \
+    '{"sentinel":"not-consumed"}' "$REMAINING_INPUT"
+
+for HOOK in on-stop.sh on-stop-failure.sh on-notification.sh \
+    on-permission-request.sh on-prompt-submit.sh on-post-tool-use.sh; do
+    : > "$NO_JQ_STDOUT"
+    : > "$NO_JQ_STDERR"
+    : > "$NO_JQ_TTY"
+    exec 9< "$NO_JQ_INPUT"
+    PATH="$NO_JQ_PATH" \
+        WARP_CLI_AGENT_PROTOCOL_VERSION=1 \
+        WARP_CLIENT_VERSION="v0.2026.04.01.08.00.stable_00" \
+        WARP_TERMINAL_DEVICE="$NO_JQ_TTY" \
+        "$BASH_BIN" "$HOOK_DIR/$HOOK" <&9 \
+        > "$NO_JQ_STDOUT" 2> "$NO_JQ_STDERR"
+    STATUS=$?
+    IFS= read -r REMAINING_INPUT <&9
+    exec 9<&-
+    assert_eq "$HOOK without jq exits 0" "0" "$STATUS"
+    assert_file_empty "$HOOK without jq keeps stdout empty" "$NO_JQ_STDOUT"
+    assert_file_empty "$HOOK without jq keeps stderr empty" "$NO_JQ_STDERR"
+    assert_file_empty "$HOOK without jq does not write the terminal" "$NO_JQ_TTY"
+    assert_eq "$HOOK without jq leaves stdin unread" \
+        '{"sentinel":"not-consumed"}' "$REMAINING_INPUT"
+done
+
+cleanup_no_jq_test_files
+trap - EXIT
 
 # --- Summary ---
 

@@ -3,6 +3,9 @@
 # Sends a structured Warp notification when Claude's turn ends due to an API error
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/jq-guard.sh"
+has_jq || exit 0
+
 source "$SCRIPT_DIR/should-use-structured.sh"
 
 # Legacy Warp clients that don't support structured events don't get a
